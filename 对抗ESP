@@ -1,5 +1,17 @@
 --!strict
---[[ KONTRA ESP + 自瞄 (v9 · 自瞄真正生效版) ]]
+--[[
+    KONTRA ESP + 自瞄  (v11 · Delta 手机端专用)
+
+    自瞄引擎：强制接管相机 (CameraType.Scriptable + CameraSubject=nil)
+    因为 Delta 手机端 mousemoverel 不可靠，本版全部走相机路径。
+
+    快捷键：
+      RShift      ESP 开关
+      RCtrl       面板开关
+      Q（按住）   自瞄激活
+      –           折叠成小悬浮窗
+      +           展开
+]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
 if Environment.KontraESP then pcall(function() Environment.KontraESP.Destroy() end) end
@@ -10,13 +22,22 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
+-- ============================================================
+-- 自瞄引擎标识
+-- ============================================================
+local aimEngine = "强制相机"
+
+-- ============================================================
+-- 配置
+-- ============================================================
 local CONFIG = {
     Enabled=true, ToggleKey=Enum.KeyCode.RightShift, PanelKey=Enum.KeyCode.RightControl,
     Panel=true, Backend="auto",
     ShowBoxes=true, ShowNames=true, ShowHealth=true, ShowDistance=true, BoxThickness=1,
     TeamCheck=false, MaxDistance=2000,
     LastSeen=true, LastSeenDuration=6, SelfTest=true, Debug=false,
-    Aimbot=false, AimbotKey=Enum.KeyCode.Q, AimbotFOV=150, AimbotSmooth=0.5, ShowFOV=true,
+    Aimbot=false, AimbotKey=Enum.KeyCode.Q, AimbotFOV=200, AimbotSmooth=0.3,
+    ShowFOV=true, AimbotInvertY=false,
     TeamColor=Color3.fromRGB(110,220,140), GhostColor=Color3.fromRGB(152,152,168),
     CustomColor=Color3.fromRGB(255,59,127), UnknownColor=Color3.fromRGB(200,200,210),
     Pool=10, StudsPerMeter=0.28,
@@ -38,7 +59,7 @@ local AIMBOT_TOGGLE_ROWS = {
     {Key="Aimbot",Label="自瞄（按住 Q）"},{Key="ShowFOV",Label="显示 FOV 圈"},
 }
 local AIMBOT_NUMBER_ROWS = {
-    {Key="AimbotFOV",Label="FOV 半径",Min=50,Max=400,Step=25,Suffix=" 像素",Format="%d"},
+    {Key="AimbotFOV",Label="FOV 半径",Min=50,Max=500,Step=25,Suffix=" 像素",Format="%d"},
     {Key="AimbotSmooth",Label="平滑度",Min=0,Max=0.9,Step=0.1,Suffix="",Format="%.1f"},
 }
 local TEAM_COLORS = {T=Color3.fromRGB(255,176,74),CT=Color3.fromRGB(96,165,250),Spectator=Color3.fromRGB(150,150,160)}
@@ -50,6 +71,9 @@ local C_MUTED=Color3.fromRGB(141,141,153)
 local C_ACCENT=Color3.fromRGB(255,59,127)
 local C_AIM=Color3.fromRGB(255,176,74)
 
+-- ============================================================
+-- 通用工具
+-- ============================================================
 local function randomName()
     local a="abcdefghijklmnopqrstuvwxyz0123456789"; local t={}
     for _=1,12 do local i=math.random(1,#a); table.insert(t,string.sub(a,i,i)) end
@@ -85,6 +109,9 @@ local function loadSettings()
 end
 loadSettings()
 
+-- ============================================================
+-- GUI 挂载
+-- ============================================================
 local uiRoot=nil; local fovRoot=nil; local fovCircleGui=nil
 local function attachGui(gui)
     local syn=rawget(Environment,"syn")
@@ -123,6 +150,9 @@ local function ensureFovGui()
     return gui
 end
 
+-- ============================================================
+-- 游戏数据读取
+-- ============================================================
 local function getCharacters()
     local list={}
     local folder=Workspace:FindFirstChild("Characters")
@@ -139,8 +169,7 @@ local function getCharacters()
     return list
 end
 local function resolvePlayer(character): Player?
-    local direct=Players:GetPlayerFromCharacter(character)
-    if direct then return direct end
+    local direct=Players:GetPlayerFromCharacter(character); if direct then return direct end
     local tag=character:FindFirstChild("NameTag")
     local label=tag and tag:FindFirstChild("PlayerName",true)
     if label and label:IsA("TextLabel") and label.Text~="" then
@@ -156,7 +185,7 @@ local function resolvePlayer(character): Player?
 end
 local function readTeam(player, character): any
     if player then
-        local teamObj=player.Team; if teamObj~=nil then return teamObj.Name end
+        local t=player.Team; if t~=nil then return t.Name end
         local a=player:GetAttribute("Team"); if a~=nil then return a end
     end
     if character then
@@ -216,6 +245,9 @@ local function colorFor(player, character, team, isTeammate): Color3
     return CONFIG.UnknownColor
 end
 
+-- ============================================================
+-- 渲染后端
+-- ============================================================
 local DrawingLib=rawget(Environment,"Drawing")
 if type(DrawingLib)~="table" then
     local ok,v=pcall(function() return Drawing end)
@@ -295,6 +327,9 @@ else
     end
 end
 
+-- ============================================================
+-- 状态
+-- ============================================================
 local state={
     running=true, errors=0, targets=0, ghosts=0, characters=0,
     skippedSelf=0, skippedTeam=0, outOfRange=0, offscreen=0, parked=0,
@@ -307,7 +342,7 @@ local slots={}
 for _=1,CONFIG.Pool do table.insert(slots,createSlot()) end
 
 -- ============================================================
--- 面板 (UIListLayout + AutomaticCanvasSize)
+-- 面板
 -- ============================================================
 local panelConnections={}
 local statusLabel=nil; local miniStatusLabel=nil
@@ -365,7 +400,7 @@ local function buildPanel()
     for _,e in ipairs(TOGGLE_ROWS) do
         row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function() CONFIG[e.Key]=not CONFIG[e.Key]; if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end end; saveSettings() end)
     end
-    section("自瞄  (按住 Q 激活)",C_AIM)
+    section("自瞄  (按住 Q 激活)  · "..aimEngine,C_AIM)
     for _,e in ipairs(AIMBOT_TOGGLE_ROWS) do
         row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function() CONFIG[e.Key]=not CONFIG[e.Key]; saveSettings() end,true)
     end
@@ -392,7 +427,7 @@ local function buildPanel()
         make("Frame",{Position=UDim2.fromOffset(x,ly+5),Size=UDim2.fromOffset(10,10),BackgroundColor3=e.Color,BorderSizePixel=0,ZIndex=51},lf)
         make("TextLabel",{Position=UDim2.fromOffset(x+16,ly),Size=UDim2.fromOffset(110,20),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text=e.Label,ZIndex=51},lf)
     end
-    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,66),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="自瞄已强制 CameraType=Scriptable。\n按住 Q 时状态栏显示 目标/队友/死亡/屏外 计数。\n若目标=0 说明 FOV 内真的没人。",ZIndex=51},scroll)
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,66),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="自瞄引擎："..aimEngine.."\nDelta 手机端专用，不走鼠标模拟。\n只能锁"屏幕上能看见的"敌人。",ZIndex=51},scroll)
     make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="RShift 开关 · RCtrl 面板 · 按住 Q 自瞄",ZIndex=51},scroll)
 
     task.delay(1,function()
@@ -450,6 +485,9 @@ local function buildPanel()
     return frame
 end
 
+-- ============================================================
+-- 目标收集
+-- ============================================================
 type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean}
 
 local function collectTargets(camera)
@@ -480,6 +518,9 @@ local function collectTargets(camera)
     return candidates
 end
 
+-- ============================================================
+-- ESP 绘制
+-- ============================================================
 local function drawTarget(slot,camera,target)
     local hp=camera:WorldToViewportPoint(target.head.Position+Vector3.new(0,0.4,0))
     local fp=camera:WorldToViewportPoint(target.root.Position-Vector3.new(0,2.6,0))
@@ -552,9 +593,13 @@ local function update()
 end
 
 -- ============================================================
--- 自瞄 v9（强制 Scriptable + 诊断 + 身份未知也锁）
+-- 自瞄 v11：强制接管相机
 -- ============================================================
 local originalCameraType = nil
+local originalCameraSubject = nil
+local targetHoldTime = 0
+local lastTargetHead = nil
+local TARGET_HOLD_THRESHOLD = 0.08
 
 local function getAimbotTarget()
     local camera=Workspace.CurrentCamera
@@ -566,24 +611,16 @@ local function getAimbotTarget()
     local bestHead=nil
     local bestDist=CONFIG.AimbotFOV
 
-    state.aimTotal=0
-    state.aimSkippedTeam=0
-    state.aimSkippedDead=0
-    state.aimSkippedOffscreen=0
+    state.aimTotal=0; state.aimSkippedTeam=0; state.aimSkippedDead=0; state.aimSkippedOffscreen=0
 
     for _,ch in ipairs(getCharacters()) do
         if ch==localChar then continue end
         local p=resolvePlayer(ch)
         if p==LocalPlayer then continue end
-
-        -- 队伍判断：只在能确认是队友时跳过（身份未知也尝试锁定）
         local team=readTeam(p,ch)
         local sameT=false
-        if p and p.Team and LocalPlayer.Team then
-            sameT=(p.Team==LocalPlayer.Team)
-        elseif team~=nil and localTeam~=nil then
-            sameT=(team==localTeam and team~="Spectator")
-        end
+        if p and p.Team and LocalPlayer.Team then sameT=(p.Team==LocalPlayer.Team)
+        elseif team~=nil and localTeam~=nil then sameT=(team==localTeam and team~="Spectator") end
         if sameT then state.aimSkippedTeam+=1; continue end
 
         local head=ch:FindFirstChild("Head")
@@ -597,73 +634,128 @@ local function getAimbotTarget()
         local dist=(Vector2.new(sp.X,sp.Y)-center).Magnitude
         if dist<=CONFIG.AimbotFOV then
             state.aimTotal+=1
-            if dist<=bestDist then
-                bestDist=dist
-                bestHead=head
-            end
+            if dist<=bestDist then bestDist=dist; bestHead=head end
         end
     end
     return bestHead
 end
 
-local aimbotRenderName=randomName().."_aim"
+local function getAimbotTargetWithHold(dt)
+    local head = getAimbotTarget()
+    if head == lastTargetHead and head ~= nil then
+        targetHoldTime = targetHoldTime + dt
+    else
+        lastTargetHead = head
+        targetHoldTime = 0
+    end
+    if head ~= nil and targetHoldTime >= TARGET_HOLD_THRESHOLD then
+        return head
+    end
+    return nil
+end
 
-RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value+200, function(dt)
+local function restoreCamera()
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+    if originalCameraType ~= nil then
+        pcall(function()
+            camera.CameraType = originalCameraType
+            if originalCameraSubject ~= nil then
+                camera.CameraSubject = originalCameraSubject
+            end
+        end)
+        originalCameraType = nil
+        originalCameraSubject = nil
+    end
+end
+
+local function forceCamera(head, dt)
+    local camera = Workspace.CurrentCamera
+    if not camera or not head then return end
+
+    -- 强制 Scriptable 并清空 CameraSubject，尝试断开局控制
+    if camera.CameraType ~= Enum.CameraType.Scriptable then
+        if originalCameraType == nil then originalCameraType = camera.CameraType end
+        if originalCameraSubject == nil then originalCameraSubject = camera.CameraSubject end
+        pcall(function()
+            camera.CameraSubject = nil
+            camera.CameraType = Enum.CameraType.Scriptable
+        end)
+    else
+        -- 即使已是 Scriptable，也持续尝试清空 subject
+        if camera.CameraSubject ~= nil then
+            pcall(function() camera.CameraSubject = nil end)
+        end
+    end
+
+    local current = camera.CFrame
+    local desired = CFrame.lookAt(current.Position, head.Position)
+    local smooth = math.clamp(CONFIG.AimbotSmooth, 0, 0.9)
+    local speed = (1 - smooth) * 30 + 2
+    local alpha = math.clamp(1 - math.exp(-speed * dt), 0, 1)
+    pcall(function() camera.CFrame = current:Lerp(desired, alpha) end)
+end
+
+local aimbotRenderName = randomName() .. "_aim"
+
+RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value + 200, function(dt)
     if not state.running then return end
-    local camera=Workspace.CurrentCamera
+    local camera = Workspace.CurrentCamera
     if not camera then return end
 
-    local showFov=CONFIG.Aimbot and CONFIG.ShowFOV
-    local vp=camera.ViewportSize
+    -- FOV 圈
+    local showFov = CONFIG.Aimbot and CONFIG.ShowFOV
+    local vp = camera.ViewportSize
     if fovDrawingCircle then
-        fovDrawingCircle.Visible=showFov
+        fovDrawingCircle.Visible = showFov
         if showFov then
-            fovDrawingCircle.Position=Vector2.new(vp.X/2,vp.Y/2)
-            fovDrawingCircle.Radius=CONFIG.AimbotFOV
+            fovDrawingCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
+            fovDrawingCircle.Radius = CONFIG.AimbotFOV
         end
     end
     if fovCircleGui then
         if showFov then
             ensureFovGui()
-            fovCircleGui.Visible=true
-            fovCircleGui.Size=UDim2.fromOffset(CONFIG.AimbotFOV*2,CONFIG.AimbotFOV*2)
+            fovCircleGui.Visible = true
+            fovCircleGui.Size = UDim2.fromOffset(CONFIG.AimbotFOV * 2, CONFIG.AimbotFOV * 2)
         else
-            fovCircleGui.Visible=false
+            fovCircleGui.Visible = false
         end
     end
 
     local shouldAim = CONFIG.Aimbot and UserInputService:IsKeyDown(CONFIG.AimbotKey)
     if not shouldAim then
-        state.aimTarget=0
-        -- 恢复原相机类型
-        if originalCameraType~=nil then
-            pcall(function() camera.CameraType=originalCameraType end)
-            originalCameraType=nil
-        end
+        state.aimTarget = 0
+        targetHoldTime = 0
+        lastTargetHead = nil
+        restoreCamera()
         return
     end
 
-    local head=getAimbotTarget()
+    local head = getAimbotTargetWithHold(dt)
     if not head then
-        state.aimTarget=0
+        state.aimTarget = 0
+        -- 保持 CameraType 已切换状态，只恢复移动逻辑
         return
     end
-    state.aimTarget=1
+    state.aimTarget = 1
 
-    -- 关键：切 Scriptable
-    if camera.CameraType~=Enum.CameraType.Scriptable then
-        if originalCameraType==nil then originalCameraType=camera.CameraType end
-        pcall(function() camera.CameraType=Enum.CameraType.Scriptable end)
-    end
-
-    local current=camera.CFrame
-    local desired=CFrame.lookAt(current.Position, head.Position)
-    local smooth=math.clamp(CONFIG.AimbotSmooth,0,0.9)
-    local speed=(1-smooth)*30+2
-    local alpha=math.clamp(1-math.exp(-speed*dt),0,1)
-    camera.CFrame=current:Lerp(desired,alpha)
+    forceCamera(head, dt)
 end)
 
+-- 双保险：Heartbeat 里也抢一帧
+local aimbotHeartbeatConn = RunService.Heartbeat:Connect(function(dt)
+    if not state.running then return end
+    if not CONFIG.Aimbot then return end
+    if not UserInputService:IsKeyDown(CONFIG.AimbotKey) then return end
+    if state.aimTarget > 0 and lastTargetHead then
+        forceCamera(lastTargetHead, dt)
+    end
+end)
+
+-- ============================================================
+-- 自检
+-- ============================================================
 local function showSelfTest()
     if not CONFIG.SelfTest then return end
     local gui=ensureGui()
@@ -673,6 +765,9 @@ local function showSelfTest()
     task.delay(3,function() pcall(function() m:Destroy() end) end)
 end
 
+-- ============================================================
+-- ESP 渲染循环
+-- ============================================================
 local renderName=randomName()
 RunService:BindToRenderStep(renderName, CONFIG.RenderPriority, function()
     if not state.running then return end
@@ -687,6 +782,9 @@ RunService:BindToRenderStep(renderName, CONFIG.RenderPriority, function()
     end
 end)
 
+-- ============================================================
+-- 热键
+-- ============================================================
 local hotkeyConnection=UserInputService.InputBegan:Connect(function(input,processed)
     if processed then return end
     if input.KeyCode==CONFIG.ToggleKey then
@@ -699,6 +797,9 @@ local hotkeyConnection=UserInputService.InputBegan:Connect(function(input,proces
     end
 end)
 
+-- ============================================================
+-- 状态循环
+-- ============================================================
 task.spawn(function()
     while state.running do
         local parts={}
@@ -709,7 +810,7 @@ task.spawn(function()
         if state.aimTarget>0 then
             table.insert(parts,"★ 锁定中")
         elseif CONFIG.Aimbot and UserInputService:IsKeyDown(CONFIG.AimbotKey) then
-            table.insert(parts,string.format("自瞄[目标%d 队友%d 死亡%d 屏外%d]",state.aimTotal,state.aimSkippedTeam,state.aimSkippedDead,state.aimSkippedOffscreen))
+            table.insert(parts,string.format("目%d 队%d 死%d 屏%d",state.aimTotal,state.aimSkippedTeam,state.aimSkippedDead,state.aimSkippedOffscreen))
         end
         if state.errors>0 then table.insert(parts,string.format("错误 %d",state.errors)) end
         local text=table.concat(parts,"  ·  ")
@@ -722,14 +823,17 @@ task.spawn(function()
             miniStatusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.aimTarget>0 then C_AIM else C_MUTED
         end
         if CONFIG.Debug then
-            print(string.format("[ESP] %s: 角色=%d 绘制=%d 残影=%d 隐藏=%d 未知=%d 锁定=%d 队友=%d 超距=%d 屏外=%d 错误=%d",
-                backendName,state.characters,state.targets,state.ghosts,state.parked,state.unknownPlayer,
-                state.aimTarget,state.skippedTeam,state.outOfRange,state.offscreen,state.errors))
+            print(string.format("[ESP] %s(%s): 角色=%d 绘制=%d 残影=%d 隐藏=%d 未知=%d 锁定=%d 目=%d 队=%d 屏=%d err=%d",
+                backendName,aimEngine,state.characters,state.targets,state.ghosts,state.parked,state.unknownPlayer,
+                state.aimTarget,state.aimTotal,state.aimSkippedTeam,state.aimSkippedOffscreen,state.errors))
         end
         task.wait(1)
     end
 end)
 
+-- ============================================================
+-- 公共 API
+-- ============================================================
 local api={}
 function api.SetEnabled(v) CONFIG.Enabled=v; if not v then for _,s in ipairs(slots) do s:hide() end end end
 function api.Toggle() api.SetEnabled(not CONFIG.Enabled) end
@@ -737,14 +841,14 @@ function api.SetConfig(k,v) if CONFIG[k]~=nil then CONFIG[k]=v; saveSettings() e
 function api.GetConfig() return CONFIG end
 function api.GetStatus()
     return {
-        backend=backendName, characters=state.characters, targets=state.targets,
-        ghosts=state.ghosts, parked=state.parked, skippedSelf=state.skippedSelf,
-        skippedTeam=state.skippedTeam, outOfRange=state.outOfRange,
-        offscreen=state.offscreen, unknownPlayer=state.unknownPlayer,
+        backend=backendName, aimEngine=aimEngine,
+        characters=state.characters, targets=state.targets,
+        ghosts=state.ghosts, parked=state.parked,
         aimTarget=state.aimTarget,
         aimTotal=state.aimTotal, aimSkippedTeam=state.aimSkippedTeam,
         aimSkippedDead=state.aimSkippedDead, aimSkippedOffscreen=state.aimSkippedOffscreen,
         cameraType=tostring((Workspace.CurrentCamera and Workspace.CurrentCamera.CameraType) or "nil"),
+        cameraSubject=tostring((Workspace.CurrentCamera and Workspace.CurrentCamera.CameraSubject) or "nil"),
         errors=state.errors, lastError=state.lastError,
     }
 end
@@ -752,15 +856,14 @@ function api.Destroy()
     state.running=false; Environment.KontraESP=nil
     pcall(function() RunService:UnbindFromRenderStep(renderName) end)
     pcall(function() RunService:UnbindFromRenderStep(aimbotRenderName) end)
+    pcall(function() if aimbotHeartbeatConn then aimbotHeartbeatConn:Disconnect() end end)
     pcall(function() hotkeyConnection:Disconnect() end)
     for _,c in ipairs(panelConnections) do pcall(function() c:Disconnect() end) end
     panelConnections={}
     for _,s in ipairs(slots) do pcall(function() s:hide() end) end
     pcall(destroyBackend)
     if fovDrawingCircle then pcall(function() fovDrawingCircle:Remove() end) end
-    if originalCameraType and Workspace.CurrentCamera then
-        pcall(function() Workspace.CurrentCamera.CameraType=originalCameraType end)
-    end
+    restoreCamera()
     if uiRoot then pcall(function() uiRoot:Destroy() end); uiRoot=nil end
     if fovRoot then pcall(function() fovRoot:Destroy() end); fovRoot=nil end
     slots={}
@@ -770,4 +873,6 @@ Environment.KontraESP=api
 buildPanel()
 showSelfTest()
 
-print(string.format("[ESP] 就绪：%s 后端，%d 槽位，RShift 开关，RCtrl 面板，按住 Q 自瞄",backendName,CONFIG.Pool))
+print(string.format("[ESP] 就绪 引擎=%s · 后端=%s · %d 槽位 · RShift 开关 · RCtrl 面板 · 按住 Q 自瞄",
+    aimEngine, backendName, CONFIG.Pool))
+print("[ESP] Delta 手机端模式：强制 CameraType.Scriptable + CameraSubject=nil，RenderStep+Heartbeat 双保险")
