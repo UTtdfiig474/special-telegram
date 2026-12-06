@@ -1,19 +1,17 @@
 --!strict
 --[[
-    Kontra ESP + Aimbot  (v5)
+    KONTRA ESP + 自瞄  (v6 中文版)
 
-    操作：
-      RShift      ESP 开关
-      RCtrl       面板开关
-      Q (按住)    自瞄激活
-      –          折叠成小悬浮窗
-      +          展开
+    快捷键：
+      RShift       ESP 开关
+      RCtrl        面板开关
+      Q（按住）    自瞄激活
+      – 按钮       折叠成小悬浮窗
+      + 按钮       展开
 
-    自瞄：
-      * 只锁敌人，不锁队友（对象或字符串任一判断）
-      * FOV 圈（可调大小，可开关）
-      * 平滑度可调（0 = 瞬锁，0.9 = 很慢）
-      * 身份未知的玩家不锁（防误锁）
+    两个窗口均可拖动：
+      * 主面板：抓住顶部标题栏拖动
+      * 小悬浮窗：抓住 "≡" 图标或状态文字拖动
 ]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
@@ -27,6 +25,9 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
+-- ============================================================
+-- 配置
+-- ============================================================
 local CONFIG = {
     Enabled = true,
     ToggleKey = Enum.KeyCode.RightShift,
@@ -45,7 +46,7 @@ local CONFIG = {
     SelfTest = true,
     Debug = false,
 
-    -- Aimbot
+    -- 自瞄
     Aimbot = false,
     AimbotKey = Enum.KeyCode.Q,
     AimbotFOV = 150,
@@ -62,29 +63,33 @@ local CONFIG = {
     SettingsFile = "kontra_esp_settings.txt",
 }
 
+-- 基础开关行（中文标签）
 local TOGGLE_ROWS = {
-    { Key = "Enabled", Label = "Overlay" },
-    { Key = "ShowBoxes", Label = "Boxes" },
-    { Key = "ShowNames", Label = "Names" },
-    { Key = "ShowHealth", Label = "Health bar" },
-    { Key = "ShowDistance", Label = "Distance" },
-    { Key = "LastSeen", Label = "Last seen" },
-    { Key = "TeamCheck", Label = "Hide teammates" },
+    { Key = "Enabled", Label = "ESP 总开关" },
+    { Key = "ShowBoxes", Label = "人物方框" },
+    { Key = "ShowNames", Label = "玩家名字" },
+    { Key = "ShowHealth", Label = "血量条" },
+    { Key = "ShowDistance", Label = "距离显示" },
+    { Key = "LastSeen", Label = "残影标记" },
+    { Key = "TeamCheck", Label = "隐藏队友" },
 }
 
-local NUMBER_ROWS = {
-    { Key = "MaxDistance", Label = "Radius", Min = 100, Max = 5000, Step = 100, Suffix = " st" },
-    { Key = "LastSeenDuration", Label = "Ghost time", Min = 1, Max = 30, Step = 1, Suffix = " s" },
+-- 范围数值行
+local RANGE_ROWS = {
+    { Key = "MaxDistance", Label = "探测半径", Min = 100, Max = 5000, Step = 100, Suffix = " 格", Format = "%d" },
+    { Key = "LastSeenDuration", Label = "残影时长", Min = 1, Max = 30, Step = 1, Suffix = " 秒", Format = "%d" },
 }
 
+-- 自瞄开关行
 local AIMBOT_TOGGLE_ROWS = {
-    { Key = "Aimbot", Label = "Aimbot (hold Q)" },
-    { Key = "ShowFOV", Label = "FOV circle" },
+    { Key = "Aimbot", Label = "自瞄（按住 Q）" },
+    { Key = "ShowFOV", Label = "显示 FOV 圈" },
 }
 
+-- 自瞄数值行
 local AIMBOT_NUMBER_ROWS = {
-    { Key = "AimbotFOV", Label = "FOV size", Min = 50, Max = 400, Step = 25, Suffix = " px", Format = "%d" },
-    { Key = "AimbotSmooth", Label = "Smooth", Min = 0, Max = 0.9, Step = 0.1, Suffix = "", Format = "%.1f" },
+    { Key = "AimbotFOV", Label = "FOV 半径", Min = 50, Max = 400, Step = 25, Suffix = " 像素", Format = "%d" },
+    { Key = "AimbotSmooth", Label = "平滑度", Min = 0, Max = 0.9, Step = 0.1, Suffix = "", Format = "%.1f" },
 }
 
 local TEAM_COLORS = {
@@ -104,7 +109,11 @@ local C_STROKE = Color3.fromRGB(58, 58, 70)
 local C_TEXT = Color3.fromRGB(230, 230, 236)
 local C_MUTED = Color3.fromRGB(141, 141, 153)
 local C_ACCENT = Color3.fromRGB(255, 59, 127)
+local C_AIM = Color3.fromRGB(255, 176, 74)
 
+-- ============================================================
+-- 通用工具
+-- ============================================================
 local function randomName(): string
     local a = "abcdefghijklmnopqrstuvwxyz0123456789"
     local t = {}
@@ -122,13 +131,14 @@ local function make(class, props, parent)
     return inst
 end
 
-local function fmtNum(value, format)
-    if format then
-        return string.format(format, value)
-    end
-    return tostring(math.floor(value))
+local function fmtNum(v, format)
+    if format then return string.format(format, v) end
+    return tostring(math.floor(v))
 end
 
+-- ============================================================
+-- 配置读写
+-- ============================================================
 local function saveSettings()
     if type(writefile) ~= "function" then return end
     local lines = {}
@@ -162,7 +172,13 @@ local function loadSettings()
 end
 loadSettings()
 
+-- ============================================================
+-- GUI 挂载
+-- ============================================================
 local uiRoot = nil
+local fovRoot = nil
+local fovCircleGui = nil
+
 local function attachGui(gui)
     local syn = rawget(Environment, "syn")
     if type(syn) == "table" and type(syn.protect_gui) == "function" then
@@ -201,6 +217,44 @@ local function ensureGui()
     return gui
 end
 
+-- FOV 专用 ScreenGui（IgnoreGuiInset = true 保证中心对齐）
+local function ensureFovGui()
+    if fovRoot then
+        if fovRoot.Parent == nil then attachGui(fovRoot) end
+        return fovRoot
+    end
+    local gui = make("ScreenGui", {
+        Name = "FOVCircle_" .. randomName(),
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 100,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    })
+    attachGui(gui)
+    fovRoot = gui
+
+    local circle = make("Frame", {
+        Name = "Circle",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(CONFIG.AimbotFOV * 2, CONFIG.AimbotFOV * 2),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Visible = false,
+    }, gui)
+    make("UICorner", { CornerRadius = UDim.new(1, 0) }, circle)
+    make("UIStroke", {
+        Color = C_AIM,
+        Thickness = 1.5,
+        Transparency = 0.2,
+    }, circle)
+    fovCircleGui = circle
+    return gui
+end
+
+-- ============================================================
+-- 游戏数据读取
+-- ============================================================
 local function getCharacters()
     local list = {}
     local folder = Workspace:FindFirstChild("Characters")
@@ -221,9 +275,6 @@ local function getCharacters()
     return list
 end
 
--- ============================================================
--- 身份解析 / 队伍
--- ============================================================
 local function resolvePlayer(character): Player?
     local direct = Players:GetPlayerFromCharacter(character)
     if direct then return direct end
@@ -322,12 +373,8 @@ end
 
 local function colorFor(player, character, team, isTeammate): Color3
     if isTeammate then return CONFIG.TeamColor end
-    if player and player.Team then
-        return player.Team.TeamColor.Color
-    end
-    if team ~= nil then
-        return TEAM_COLORS[team] or CONFIG.CustomColor
-    end
+    if player and player.Team then return player.Team.TeamColor.Color end
+    if team ~= nil then return TEAM_COLORS[team] or CONFIG.CustomColor end
     return CONFIG.UnknownColor
 end
 
@@ -353,6 +400,7 @@ end
 local useDrawing = if CONFIG.Backend == "gui" then false else drawingUsable()
 local backendName = if useDrawing then "drawing" else "gui"
 local createSlot, destroyBackend
+local fovDrawingCircle = nil
 
 if useDrawing then
     local drawingNew = DrawingLib.new
@@ -361,6 +409,19 @@ if useDrawing then
         local inst = drawingNew(class)
         table.insert(madeObjects, inst)
         return inst
+    end
+
+    -- Drawing 后端的 FOV 圈
+    local okC, c = pcall(drawingNew, "Circle")
+    if okC and c then
+        fovDrawingCircle = c
+        fovDrawingCircle.Thickness = 1.5
+        fovDrawingCircle.NumSides = 64
+        fovDrawingCircle.Filled = false
+        fovDrawingCircle.Color = C_AIM
+        fovDrawingCircle.Transparency = 0.2
+        fovDrawingCircle.Visible = false
+        table.insert(madeObjects, fovDrawingCircle)
     end
 
     createSlot = function()
@@ -521,8 +582,7 @@ local state = {
     targets = 0, ghosts = 0, characters = 0,
     skippedSelf = 0, skippedTeam = 0,
     outOfRange = 0, offscreen = 0, parked = 0,
-    unknownPlayer = 0,
-    aimTarget = 0,
+    unknownPlayer = 0, aimTarget = 0,
     lastError = "", panelVisible = CONFIG.Panel,
 }
 
@@ -533,33 +593,15 @@ for _ = 1, CONFIG.Pool do
 end
 
 -- ============================================================
--- FOV 圈
--- ============================================================
-local fovCircle = nil
-local fovGui = nil
-
-if useDrawing and type(DrawingLib.new) == "function" then
-    local ok, c = pcall(DrawingLib.new, "Circle")
-    if ok and c then
-        fovCircle = c
-        fovCircle.Thickness = 1
-        fovCircle.NumSides = 64
-        fovCircle.Filled = false
-        fovCircle.Color = C_ACCENT
-        fovCircle.Transparency = 1
-        fovCircle.Visible = false
-    end
-end
-
--- ============================================================
--- 面板（含折叠小悬浮窗）
+-- 面板（ScrollingFrame + 双窗口可拖动）
 -- ============================================================
 local panelConnections = {}
 local statusLabel = nil
 local miniStatusLabel = nil
 local panelFrame = nil
 local miniFrame = nil
-local PANEL_WIDTH = 268
+local PANEL_WIDTH = 278
+local PANEL_HEIGHT = 480
 local ROW_HEIGHT = 22
 
 local function buildPanel()
@@ -569,7 +611,7 @@ local function buildPanel()
     local frame = make("Frame", {
         Name = randomName(),
         Position = UDim2.fromOffset(24, 140),
-        Size = UDim2.fromOffset(PANEL_WIDTH, 560),
+        Size = UDim2.fromOffset(PANEL_WIDTH, PANEL_HEIGHT),
         BackgroundColor3 = C_BACKGROUND,
         BackgroundTransparency = 0.06,
         BorderSizePixel = 0,
@@ -580,11 +622,327 @@ local function buildPanel()
     make("UIStroke", { Color = C_STROKE }, frame)
     panelFrame = frame
 
+    -- 顶部标题栏（拖动区）
+    local header = make("Frame", {
+        Size = UDim2.new(1, 0, 0, 30),
+        BackgroundTransparency = 1,
+        ZIndex = 51,
+    }, frame)
+    make("TextLabel", {
+        Position = UDim2.fromOffset(12, 0),
+        Size = UDim2.new(1, -76, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = C_TEXT,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "KONTRA ESP",
+        ZIndex = 51,
+    }, header)
+
+    -- 最小化按钮（✖ 左边的小横线）
+    local minimize = make("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -34, 0.5, 0),
+        Size = UDim2.fromOffset(22, 22),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 16,
+        TextColor3 = C_MUTED,
+        Text = "\u{2013}", -- –
+        AutoButtonColor = false,
+        ZIndex = 51,
+    }, header)
+    minimize.MouseEnter:Connect(function() minimize.TextColor3 = C_TEXT end)
+    minimize.MouseLeave:Connect(function() minimize.TextColor3 = C_MUTED end)
+    minimize.MouseButton1Click:Connect(function()
+        frame.Visible = false
+        if miniFrame then miniFrame.Visible = true end
+    end)
+
+    -- 关闭按钮
+    local close = make("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -8, 0.5, 0),
+        Size = UDim2.fromOffset(22, 22),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 16,
+        TextColor3 = C_MUTED,
+        Text = "\u{00d7}", -- ×
+        AutoButtonColor = false,
+        ZIndex = 51,
+    }, header)
+    close.MouseEnter:Connect(function() close.TextColor3 = C_TEXT end)
+    close.MouseLeave:Connect(function() close.TextColor3 = C_MUTED end)
+    close.MouseButton1Click:Connect(function()
+        state.panelVisible = false
+        frame.Visible = false
+        if miniFrame then miniFrame.Visible = false end
+    end)
+
+    -- 状态栏
+    local status = make("TextLabel", {
+        Position = UDim2.fromOffset(12, 32),
+        Size = UDim2.new(1, -24, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Code,
+        TextSize = 11,
+        TextColor3 = C_MUTED,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "启动中…",
+        ZIndex = 51,
+    }, frame)
+    statusLabel = status
+
+    -- 滚动区（内容全在里面，防裁切）
+    local scroll = make("ScrollingFrame", {
+        Position = UDim2.fromOffset(0, 52),
+        Size = UDim2.new(1, 0, 1, -52),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = C_MUTED,
+        ScrollBarImageTransparency = 0.5,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        CanvasSize = UDim2.fromOffset(0, 0),
+        ZIndex = 51,
+    }, frame)
+
+    local y = 4
+
+    local function section(text, color)
+        local c = color or C_MUTED
+        make("TextLabel", {
+            Position = UDim2.fromOffset(12, y),
+            Size = UDim2.new(1, -24, 0, 14),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            TextColor3 = c,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Text = text,
+            ZIndex = 51,
+        }, scroll)
+        y += 16
+    end
+
+    local function row(title, getValue, isOn, onClick, highlight)
+        local button = make("TextButton", {
+            Position = UDim2.fromOffset(8, y),
+            Size = UDim2.new(1, -16, 0, ROW_HEIGHT - 2),
+            BackgroundTransparency = 1,
+            Text = "",
+            AutoButtonColor = false,
+            ZIndex = 51,
+        }, scroll)
+        local label = make("TextLabel", {
+            Size = UDim2.new(1, -80, 1, 0),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 12,
+            TextColor3 = C_TEXT,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Text = title,
+            ZIndex = 51,
+        }, button)
+        local value = make("TextLabel", {
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.fromScale(1, 0),
+            Size = UDim2.fromOffset(80, ROW_HEIGHT - 2),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            Text = getValue(),
+            ZIndex = 51,
+        }, button)
+        local function refresh()
+            value.Text = getValue()
+            local on = isOn()
+            value.TextColor3 = if on then C_ACCENT else C_MUTED
+            label.TextColor3 = if on then (highlight and C_AIM or C_TEXT) else C_MUTED
+        end
+        button.MouseEnter:Connect(function() label.TextColor3 = C_ACCENT end)
+        button.MouseLeave:Connect(function() label.TextColor3 = if isOn() then (highlight and C_AIM or C_TEXT) else C_MUTED end)
+        button.MouseButton1Click:Connect(function()
+            onClick()
+            refresh()
+        end)
+        refresh()
+        y += ROW_HEIGHT
+        return refresh
+    end
+
+    -- 基础
+    section("基础", C_ACCENT)
+    for _, entry in ipairs(TOGGLE_ROWS) do
+        row(
+            entry.Label,
+            function() return if CONFIG[entry.Key] == true then "开" else "关" end,
+            function() return CONFIG[entry.Key] == true end,
+            function()
+                CONFIG[entry.Key] = not CONFIG[entry.Key]
+                if not CONFIG.Enabled then
+                    for _, s in ipairs(slots) do s:hide() end
+                end
+                saveSettings()
+            end
+        )
+    end
+
+    -- 自瞄（醒目）
+    section("自瞄  (按住 Q 激活)", C_AIM)
+    for _, entry in ipairs(AIMBOT_TOGGLE_ROWS) do
+        row(
+            entry.Label,
+            function() return if CONFIG[entry.Key] == true then "开" else "关" end,
+            function() return CONFIG[entry.Key] == true end,
+            function()
+                CONFIG[entry.Key] = not CONFIG[entry.Key]
+                saveSettings()
+            end,
+            true
+        )
+    end
+    for _, entry in ipairs(AIMBOT_NUMBER_ROWS) do
+        row(
+            entry.Label,
+            function() return fmtNum(CONFIG[entry.Key], entry.Format) .. entry.Suffix end,
+            function() return true end,
+            function()
+                local v = CONFIG[entry.Key] + entry.Step
+                if v > entry.Max + 0.0001 then v = entry.Min end
+                v = math.floor(v * 100 + 0.5) / 100
+                CONFIG[entry.Key] = v
+                saveSettings()
+            end,
+            true
+        )
+    end
+
+    -- 范围
+    section("范围", C_ACCENT)
+    for _, entry in ipairs(RANGE_ROWS) do
+        row(
+            entry.Label,
+            function() return fmtNum(CONFIG[entry.Key], entry.Format) .. entry.Suffix end,
+            function() return true end,
+            function()
+                local v = CONFIG[entry.Key] + entry.Step
+                if v > entry.Max + 0.0001 then v = entry.Min end
+                v = math.floor(v * 100 + 0.5) / 100
+                CONFIG[entry.Key] = v
+                saveSettings()
+            end
+        )
+    end
+
+    -- 图例
+    local legendY = y + 4
+    make("TextLabel", {
+        Position = UDim2.fromOffset(12, legendY),
+        Size = UDim2.new(1, -24, 0, 14),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = C_MUTED,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "颜色图例",
+        ZIndex = 51,
+    }, scroll)
+
+    local legends = {
+        { Label = "T 阵营", Color = TEAM_COLORS.T },
+        { Label = "CT 阵营", Color = TEAM_COLORS.CT },
+        { Label = "队友", Color = CONFIG.TeamColor },
+        { Label = "残影", Color = CONFIG.GhostColor },
+        { Label = "识别失败", Color = CONFIG.UnknownColor },
+    }
+    for index, entry in ipairs(legends) do
+        local col = (index - 1) % 2
+        local r = math.floor((index - 1) / 2)
+        local x = 12 + col * 130
+        local ly = legendY + 18 + r * 18
+        make("Frame", {
+            Position = UDim2.fromOffset(x, ly + 3),
+            Size = UDim2.fromOffset(10, 10),
+            BackgroundColor3 = entry.Color,
+            BorderSizePixel = 0,
+            ZIndex = 51,
+        }, scroll)
+        make("TextLabel", {
+            Position = UDim2.fromOffset(x + 16, ly),
+            Size = UDim2.fromOffset(110, 16),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 11,
+            TextColor3 = C_TEXT,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Text = entry.Label,
+            ZIndex = 51,
+        }, scroll)
+    end
+
+    -- 说明
+    local noteY = legendY + 18 + 3 * 18 + 6
+    make("TextLabel", {
+        Position = UDim2.fromOffset(12, noteY),
+        Size = UDim2.new(1, -24, 0, 62),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 10,
+        TextColor3 = C_MUTED,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        TextWrapped = true,
+        Text = "颜色取自 Player.Team.TeamColor。\n自瞄不锁队友、不锁身份不明。\n“隐藏”= 游戏把玩家移走，“未知”= 认不出身份。",
+        ZIndex = 51,
+    }, scroll)
+
+    local bottomY = noteY + 66
+    make("TextLabel", {
+        Position = UDim2.fromOffset(12, bottomY),
+        Size = UDim2.new(1, -24, 0, 14),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Code,
+        TextSize = 10,
+        TextColor3 = C_MUTED,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "RShift 开关 · RCtrl 面板 · 按住 Q 自瞄",
+        ZIndex = 51,
+    }, scroll)
+
+    scroll.CanvasSize = UDim2.fromOffset(0, bottomY + 20)
+
+    -- 主面板拖动（通过标题栏）
+    local dragging, dragStart, startPos = false, Vector2.zero, UDim2.fromOffset(0, 0)
+    table.insert(panelConnections, header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+        end
+    end))
+    table.insert(panelConnections, UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end))
+    table.insert(panelConnections, UserInputService.InputChanged:Connect(function(input)
+        if not dragging or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        local d = input.Position - dragStart
+        frame.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + d.X,
+            startPos.Y.Scale, startPos.Y.Offset + d.Y
+        )
+    end))
+
+    -- ========================================
     -- 小悬浮窗
+    -- ========================================
     local mini = make("Frame", {
         Name = randomName(),
         Position = UDim2.fromOffset(24, 140),
-        Size = UDim2.fromOffset(180, 30),
+        Size = UDim2.fromOffset(210, 30),
         BackgroundColor3 = C_BACKGROUND,
         BackgroundTransparency = 0.08,
         BorderSizePixel = 0,
@@ -595,15 +953,28 @@ local function buildPanel()
     make("UIStroke", { Color = C_STROKE }, mini)
     miniFrame = mini
 
+    -- 拖动把手 "≡"
+    make("TextLabel", {
+        Position = UDim2.fromOffset(8, 0),
+        Size = UDim2.fromOffset(16, 30),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        TextColor3 = C_MUTED,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "\u{2261}", -- ≡
+        ZIndex = 51,
+    }, mini)
+
     local miniStatus = make("TextLabel", {
-        Position = UDim2.fromOffset(10, 0),
-        Size = UDim2.new(1, -40, 1, 0),
+        Position = UDim2.fromOffset(26, 0),
+        Size = UDim2.new(1, -58, 1, 0),
         BackgroundTransparency = 1,
         Font = Enum.Font.Code,
         TextSize = 11,
         TextColor3 = C_MUTED,
         TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "ready",
+        Text = "就绪",
         ZIndex = 51,
     }, mini)
     miniStatusLabel = miniStatus
@@ -627,237 +998,7 @@ local function buildPanel()
         frame.Visible = true
     end)
 
-    -- 头部
-    local header = make("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, ZIndex = 51 }, frame)
-    make("TextLabel", {
-        Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -76, 1, 0),
-        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13,
-        TextColor3 = C_TEXT, TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "kontra esp", ZIndex = 51,
-    }, header)
-
-    -- 折叠按钮（在 ✖ 左边）
-    local minimize = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -34, 0.5, 0),
-        Size = UDim2.fromOffset(22, 22),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 16,
-        TextColor3 = C_MUTED,
-        Text = "\u{2013}",
-        AutoButtonColor = false,
-        ZIndex = 51,
-    }, header)
-    minimize.MouseEnter:Connect(function() minimize.TextColor3 = C_TEXT end)
-    minimize.MouseLeave:Connect(function() minimize.TextColor3 = C_MUTED end)
-    minimize.MouseButton1Click:Connect(function()
-        frame.Visible = false
-        mini.Visible = true
-    end)
-
-    -- 关闭按钮
-    local close = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -8, 0.5, 0),
-        Size = UDim2.fromOffset(22, 22),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold, TextSize = 16,
-        TextColor3 = C_MUTED, Text = "\u{00d7}",
-        AutoButtonColor = false, ZIndex = 51,
-    }, header)
-    close.MouseEnter:Connect(function() close.TextColor3 = C_TEXT end)
-    close.MouseLeave:Connect(function() close.TextColor3 = C_MUTED end)
-    close.MouseButton1Click:Connect(function()
-        state.panelVisible = false
-        frame.Visible = false
-        mini.Visible = false
-    end)
-
-    -- 状态行
-    local status = make("TextLabel", {
-        Position = UDim2.fromOffset(12, 32), Size = UDim2.new(1, -24, 0, 16),
-        BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 11,
-        TextColor3 = C_MUTED, TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "starting...", ZIndex = 51,
-    }, frame)
-    statusLabel = status
-
-    local y = 56
-    local function section(text)
-        make("TextLabel", {
-            Position = UDim2.fromOffset(12, y), Size = UDim2.new(1, -24, 0, 14),
-            BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 10,
-            TextColor3 = C_MUTED, TextXAlignment = Enum.TextXAlignment.Left,
-            Text = text, ZIndex = 51,
-        }, frame)
-        y += 16
-    end
-
-    local function row(title, getValue, isOn, onClick)
-        local button = make("TextButton", {
-            Position = UDim2.fromOffset(8, y), Size = UDim2.new(1, -16, 0, ROW_HEIGHT - 2),
-            BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = 51,
-        }, frame)
-        local label = make("TextLabel", {
-            Size = UDim2.new(1, -70, 1, 0), BackgroundTransparency = 1,
-            Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C_TEXT,
-            TextXAlignment = Enum.TextXAlignment.Left, Text = title, ZIndex = 51,
-        }, button)
-        local value = make("TextLabel", {
-            AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0),
-            Size = UDim2.fromOffset(70, ROW_HEIGHT - 2), BackgroundTransparency = 1,
-            Font = Enum.Font.GothamBold, TextSize = 12,
-            TextXAlignment = Enum.TextXAlignment.Right, Text = getValue(), ZIndex = 51,
-        }, button)
-        local function refresh()
-            value.Text = getValue()
-            local on = isOn()
-            value.TextColor3 = if on then C_ACCENT else C_MUTED
-            label.TextColor3 = if on then C_TEXT else C_MUTED
-        end
-        button.MouseEnter:Connect(function() label.TextColor3 = C_ACCENT end)
-        button.MouseLeave:Connect(function() label.TextColor3 = if isOn() then C_TEXT else C_MUTED end)
-        button.MouseButton1Click:Connect(function()
-            onClick()
-            refresh()
-        end)
-        refresh()
-        y += ROW_HEIGHT
-        return refresh
-    end
-
-    section("MAIN")
-    for _, entry in ipairs(TOGGLE_ROWS) do
-        row(
-            entry.Label,
-            function() return if CONFIG[entry.Key] == true then "on" else "off" end,
-            function() return CONFIG[entry.Key] == true end,
-            function()
-                CONFIG[entry.Key] = not CONFIG[entry.Key]
-                if not CONFIG.Enabled then
-                    for _, s in ipairs(slots) do s:hide() end
-                end
-                saveSettings()
-            end
-        )
-    end
-
-    section("RANGE")
-    for _, entry in ipairs(NUMBER_ROWS) do
-        row(
-            entry.Label,
-            function() return fmtNum(CONFIG[entry.Key], entry.Format) .. entry.Suffix end,
-            function() return true end,
-            function()
-                local v = CONFIG[entry.Key] + entry.Step
-                if v > entry.Max + 0.0001 then v = entry.Min end
-                -- 浮点修正
-                v = math.floor(v * 100 + 0.5) / 100
-                CONFIG[entry.Key] = v
-                saveSettings()
-            end
-        )
-    end
-
-    section("AIMBOT")
-    for _, entry in ipairs(AIMBOT_TOGGLE_ROWS) do
-        row(
-            entry.Label,
-            function() return if CONFIG[entry.Key] == true then "on" else "off" end,
-            function() return CONFIG[entry.Key] == true end,
-            function()
-                CONFIG[entry.Key] = not CONFIG[entry.Key]
-                saveSettings()
-            end
-        )
-    end
-    for _, entry in ipairs(AIMBOT_NUMBER_ROWS) do
-        row(
-            entry.Label,
-            function() return fmtNum(CONFIG[entry.Key], entry.Format) .. entry.Suffix end,
-            function() return true end,
-            function()
-                local v = CONFIG[entry.Key] + entry.Step
-                if v > entry.Max + 0.0001 then v = entry.Min end
-                v = math.floor(v * 100 + 0.5) / 100
-                CONFIG[entry.Key] = v
-                saveSettings()
-            end
-        )
-    end
-
-    -- 图例
-    local legendY = y + 4
-    make("TextLabel", {
-        Position = UDim2.fromOffset(12, legendY), Size = UDim2.new(1, -24, 0, 14),
-        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 10,
-        TextColor3 = C_MUTED, TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "COLOURS", ZIndex = 51,
-    }, frame)
-
-    local legends = {
-        { Label = "T", Color = TEAM_COLORS.T },
-        { Label = "CT", Color = TEAM_COLORS.CT },
-        { Label = "team", Color = CONFIG.TeamColor },
-        { Label = "last seen", Color = CONFIG.GhostColor },
-        { Label = "unknown", Color = CONFIG.UnknownColor },
-    }
-    for index, entry in ipairs(legends) do
-        local col = (index - 1) % 2
-        local r = math.floor((index - 1) / 2)
-        local x = 12 + col * 128
-        local ly = legendY + 18 + r * 18
-        make("Frame", {
-            Position = UDim2.fromOffset(x, ly + 3), Size = UDim2.fromOffset(10, 10),
-            BackgroundColor3 = entry.Color, BorderSizePixel = 0, ZIndex = 51,
-        }, frame)
-        make("TextLabel", {
-            Position = UDim2.fromOffset(x + 16, ly), Size = UDim2.fromOffset(100, 16),
-            BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 11,
-            TextColor3 = C_TEXT, TextXAlignment = Enum.TextXAlignment.Left,
-            Text = entry.Label, ZIndex = 51,
-        }, frame)
-    end
-
-    local noteY = legendY + 18 + 3 * 18 + 8
-    make("TextLabel", {
-        Position = UDim2.fromOffset(12, noteY), Size = UDim2.new(1, -24, 0, 46),
-        BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 10,
-        TextColor3 = C_MUTED, TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true,
-        Text = "Colours: Player.Team.TeamColor.\nAimbot won't lock teammates or unknown ids.\nHold Q to aim.",
-        ZIndex = 51,
-    }, frame)
-
-    local bottomY = noteY + 52
-    make("TextLabel", {
-        Position = UDim2.fromOffset(12, bottomY), Size = UDim2.new(1, -24, 0, 14),
-        BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 10,
-        TextColor3 = C_MUTED, TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "RShift on/off · RCtrl panel · Q aim", ZIndex = 51,
-    }, frame)
-    frame.Size = UDim2.fromOffset(PANEL_WIDTH, bottomY + 22)
-
-    -- 拖动
-    local dragging, dragStart, startPos = false, Vector2.zero, UDim2.fromOffset(0, 0)
-    table.insert(panelConnections, header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = true
-            dragStart = input.Position
-            startPos = frame.Position
-        end
-    end))
-    table.insert(panelConnections, UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
-    end))
-    table.insert(panelConnections, UserInputService.InputChanged:Connect(function(input)
-        if not dragging or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-        local d = input.Position - dragStart
-        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-    end))
-
-    -- 小悬浮窗拖动
+    -- 小悬浮窗拖动（整个 mini 空白区都可拖动，≡ 图标和状态文字都触发）
     local miniDrag, miniStart, miniPos = false, Vector2.zero, UDim2.fromOffset(0, 0)
     table.insert(panelConnections, mini.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -872,7 +1013,10 @@ local function buildPanel()
     table.insert(panelConnections, UserInputService.InputChanged:Connect(function(input)
         if not miniDrag or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
         local d = input.Position - miniStart
-        mini.Position = UDim2.new(miniPos.X.Scale, miniPos.X.Offset + d.X, miniPos.Y.Scale, miniPos.Y.Offset + d.Y)
+        mini.Position = UDim2.new(
+            miniPos.X.Scale, miniPos.X.Offset + d.X,
+            miniPos.Y.Scale, miniPos.Y.Offset + d.Y
+        )
     end))
 
     return frame
@@ -958,12 +1102,12 @@ local function drawTarget(slot, camera, target)
     end
     if CONFIG.ShowNames then
         local label = readName(target.character)
-        if target.isTeammate then label = label .. " (team)" end
+        if target.isTeammate then label = label .. "（队友）" end
         slot:drawName(label, centerX, math.max(topY - 12, 8), color)
     end
     if CONFIG.ShowDistance then
         slot:drawDistance(
-            string.format("%d m", math.floor(target.distance * CONFIG.StudsPerMeter)),
+            string.format("%d 米", math.floor(target.distance * CONFIG.StudsPerMeter)),
             centerX, topY + height + 8, color
         )
     end
@@ -992,7 +1136,7 @@ local function drawGhost(slot, camera, position, color, age, name)
         slot:drawName(name, cx, math.max(top.Y - 12, 8), color)
     end
     if CONFIG.ShowDistance then
-        slot:drawDistance(string.format("%.0fs ago", age), cx, top.Y + height + 8, color)
+        slot:drawDistance(string.format("%d 秒前", math.floor(age)), cx, top.Y + height + 8, color)
     end
     return true
 end
@@ -1063,7 +1207,7 @@ local function update()
 end
 
 -- ============================================================
--- FOV 圈更新 + 自瞄渲染循环
+-- 自瞄
 -- ============================================================
 local function getAimbotTarget()
     local camera = Workspace.CurrentCamera
@@ -1077,8 +1221,8 @@ local function getAimbotTarget()
     for _, character in ipairs(getCharacters()) do
         local player = resolvePlayer(character)
         if player == LocalPlayer then continue end
-        if player == nil then continue end              -- 身份未知不锁
-        if isSameTeam(player, localTeam) then continue end  -- 不锁队友
+        if player == nil then continue end
+        if isSameTeam(player, localTeam) then continue end
 
         local head = character:FindFirstChild("Head")
         if not (head and head:IsA("BasePart")) then continue end
@@ -1107,19 +1251,23 @@ RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value +
 
     -- FOV 圈显示
     local showFov = CONFIG.Aimbot and CONFIG.ShowFOV
-    if fovCircle then
-        fovCircle.Visible = showFov
+    local vp = camera.ViewportSize
+
+    if fovDrawingCircle then
+        fovDrawingCircle.Visible = showFov
         if showFov then
-            local vp = camera.ViewportSize
-            -- Drawing 是纯屏幕坐标；ViewportPoint 中心在屏幕上是 vp/2 + 36(toolbar)
-            fovCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2 + 36)
-            fovCircle.Radius = CONFIG.AimbotFOV
+            -- Drawing 坐标原点 = 屏幕左上角，中心就是 vp/2
+            fovDrawingCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
+            fovDrawingCircle.Radius = CONFIG.AimbotFOV
         end
     end
-    if fovGui then
-        fovGui.Visible = showFov
+    if fovCircleGui then
         if showFov then
-            fovGui.Size = UDim2.fromOffset(CONFIG.AimbotFOV * 2, CONFIG.AimbotFOV * 2)
+            ensureFovGui()
+            fovCircleGui.Visible = true
+            fovCircleGui.Size = UDim2.fromOffset(CONFIG.AimbotFOV * 2, CONFIG.AimbotFOV * 2)
+        else
+            fovCircleGui.Visible = false
         end
     end
 
@@ -1156,14 +1304,20 @@ local function showSelfTest()
     local gui = ensureGui()
     local marker = make("Frame", {
         Name = randomName(),
-        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(150, 190), BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(150, 190),
+        BackgroundTransparency = 1,
     }, gui)
     make("UIStroke", { Color = Color3.fromRGB(80, 255, 140), Thickness = 2 }, marker)
     make("TextLabel", {
-        Size = UDim2.fromScale(1, 0), Position = UDim2.fromScale(0, 0.5),
-        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
-        TextColor3 = Color3.fromRGB(80, 255, 140), Text = "GUI OK",
+        Size = UDim2.fromScale(1, 0),
+        Position = UDim2.fromScale(0, 0.5),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = Color3.fromRGB(80, 255, 140),
+        Text = "GUI 正常",
     }, marker)
     task.delay(3, function() pcall(function() marker:Destroy() end) end)
 end
@@ -1179,7 +1333,7 @@ RunService:BindToRenderStep(renderName, CONFIG.RenderPriority, function()
         state.errors += 1
         state.lastError = tostring(err)
         if state.errors == 3 then
-            warn("[overlay] render error: " .. tostring(err))
+            warn("[ESP] 渲染错误: " .. tostring(err))
         elseif state.errors > 20 then
             state.running = false
             pcall(function() RunService:UnbindFromRenderStep(renderName) end)
@@ -1200,7 +1354,7 @@ local hotkeyConnection = UserInputService.InputBegan:Connect(function(input, pro
     elseif input.KeyCode == CONFIG.PanelKey and panelFrame then
         state.panelVisible = not state.panelVisible
         panelFrame.Visible = state.panelVisible
-        if miniFrame then miniFrame.Visible = false end
+        if miniFrame and state.panelVisible then miniFrame.Visible = false end
     end
 end)
 
@@ -1209,38 +1363,39 @@ end)
 -- ============================================================
 task.spawn(function()
     while state.running do
-        local parts = { backendName }
-        table.insert(parts, string.format("%d live", state.targets))
+        local parts = {}
+        table.insert(parts, string.format("绘制 %d", state.targets))
         if state.ghosts > 0 then
-            table.insert(parts, string.format("%d ghost", state.ghosts))
+            table.insert(parts, string.format("残影 %d", state.ghosts))
         end
         if state.parked > 0 then
-            table.insert(parts, string.format("%d hidden", state.parked))
+            table.insert(parts, string.format("隐藏 %d", state.parked))
         end
         if state.unknownPlayer > 0 then
-            table.insert(parts, string.format("%d unknown", state.unknownPlayer))
+            table.insert(parts, string.format("未知 %d", state.unknownPlayer))
         end
         if state.aimTarget > 0 then
-            table.insert(parts, "AIM")
+            table.insert(parts, "★ 锁定中")
         end
         if state.errors > 0 then
-            table.insert(parts, string.format("err %d", state.errors))
+            table.insert(parts, string.format("错误 %d", state.errors))
         end
-        local text = table.concat(parts, "  \u{00b7}  ")
+        local text = table.concat(parts, "  ·  ")
 
         if statusLabel then
             statusLabel.Text = text
-            statusLabel.TextColor3 = if state.errors > 0 then C_ACCENT else C_MUTED
+            statusLabel.TextColor3 = if state.errors > 0 then C_ACCENT
+                elseif state.aimTarget > 0 then C_AIM else C_MUTED
         end
         if miniStatusLabel then
             miniStatusLabel.Text = text
-            miniStatusLabel.TextColor3 = if state.aimTarget > 0 then C_ACCENT
-                elseif state.errors > 0 then C_ACCENT else C_MUTED
+            miniStatusLabel.TextColor3 = if state.errors > 0 then C_ACCENT
+                elseif state.aimTarget > 0 then C_AIM else C_MUTED
         end
 
         if CONFIG.Debug then
             print(string.format(
-                "[overlay] %s: chars=%d live=%d ghost=%d hidden=%d unknown=%d aim=%d team=%d range=%d off=%d err=%d",
+                "[ESP] %s: 角色=%d 绘制=%d 残影=%d 隐藏=%d 未知=%d 锁定=%d 队友=%d 超距=%d 屏外=%d 错误=%d",
                 backendName, state.characters, state.targets, state.ghosts,
                 state.parked, state.unknownPlayer, state.aimTarget, state.skippedTeam,
                 state.outOfRange, state.offscreen, state.errors
@@ -1273,7 +1428,7 @@ function api.GetStatus()
         skippedTeam = state.skippedTeam, outOfRange = state.outOfRange,
         offscreen = state.offscreen, unknownPlayer = state.unknownPlayer,
         aimTarget = state.aimTarget, errors = state.errors, lastError = state.lastError,
-        guiParent = uiRoot and uiRoot.Parent and uiRoot.Parent:GetFullName() or "none",
+        guiParent = uiRoot and uiRoot.Parent and uiRoot.Parent:GetFullName() or "无",
     }
 end
 function api.Destroy()
@@ -1286,10 +1441,14 @@ function api.Destroy()
     panelConnections = {}
     for _, s in ipairs(slots) do pcall(function() s:hide() end) end
     pcall(destroyBackend)
-    if fovCircle then pcall(function() fovCircle:Remove() end) end
+    if fovDrawingCircle then pcall(function() fovDrawingCircle:Remove() end) end
     if uiRoot then
         pcall(function() uiRoot:Destroy() end)
         uiRoot = nil
+    end
+    if fovRoot then
+        pcall(function() fovRoot:Destroy() end)
+        fovRoot = nil
     end
     slots = {}
 end
@@ -1299,6 +1458,6 @@ buildPanel()
 showSelfTest()
 
 print(string.format(
-    "[overlay] ready: %s backend, %d slots, RShift on/off, RCtrl panel, hold Q to aim",
+    "[ESP] 就绪：%s 后端，%d 个槽位，RShift 开关，RCtrl 面板，按住 Q 自瞄",
     backendName, CONFIG.Pool
 ))
