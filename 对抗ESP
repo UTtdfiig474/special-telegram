@@ -1,17 +1,20 @@
 --!strict
 --[[
-    KONTRA ESP + 自瞄  (v6 中文版)
+    KONTRA ESP + 自瞄  (v8 · UIListLayout + 自动画布)
+
+    v8 修复：
+      * 滚动框改用 UIListLayout + AutomaticCanvasSize，100% 能拉到底
+      * 手机端触摸拖动支持（主面板、小悬浮窗）
+      * 自动画布失效时 1 秒后自动切手动兜底
+      * FOV 圈两种后端都能画
+      * 面板高度自适应低分辨率屏幕
 
     快捷键：
-      RShift       ESP 开关
-      RCtrl        面板开关
-      Q（按住）    自瞄激活
-      – 按钮       折叠成小悬浮窗
-      + 按钮       展开
-
-    两个窗口均可拖动：
-      * 主面板：抓住顶部标题栏拖动
-      * 小悬浮窗：抓住 "≡" 图标或状态文字拖动
+      RShift      ESP 开关
+      RCtrl       面板开关
+      Q（按住）   自瞄激活
+      –           折叠成小悬浮窗
+      +           展开
 ]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
@@ -45,14 +48,11 @@ local CONFIG = {
     LastSeenDuration = 6,
     SelfTest = true,
     Debug = false,
-
-    -- 自瞄
     Aimbot = false,
     AimbotKey = Enum.KeyCode.Q,
     AimbotFOV = 150,
     AimbotSmooth = 0.5,
     ShowFOV = true,
-
     TeamColor = Color3.fromRGB(110, 220, 140),
     GhostColor = Color3.fromRGB(152, 152, 168),
     CustomColor = Color3.fromRGB(255, 59, 127),
@@ -63,7 +63,6 @@ local CONFIG = {
     SettingsFile = "kontra_esp_settings.txt",
 }
 
--- 基础开关行（中文标签）
 local TOGGLE_ROWS = {
     { Key = "Enabled", Label = "ESP 总开关" },
     { Key = "ShowBoxes", Label = "人物方框" },
@@ -74,19 +73,16 @@ local TOGGLE_ROWS = {
     { Key = "TeamCheck", Label = "隐藏队友" },
 }
 
--- 范围数值行
 local RANGE_ROWS = {
     { Key = "MaxDistance", Label = "探测半径", Min = 100, Max = 5000, Step = 100, Suffix = " 格", Format = "%d" },
     { Key = "LastSeenDuration", Label = "残影时长", Min = 1, Max = 30, Step = 1, Suffix = " 秒", Format = "%d" },
 }
 
--- 自瞄开关行
 local AIMBOT_TOGGLE_ROWS = {
     { Key = "Aimbot", Label = "自瞄（按住 Q）" },
     { Key = "ShowFOV", Label = "显示 FOV 圈" },
 }
 
--- 自瞄数值行
 local AIMBOT_NUMBER_ROWS = {
     { Key = "AimbotFOV", Label = "FOV 半径", Min = 50, Max = 400, Step = 25, Suffix = " 像素", Format = "%d" },
     { Key = "AimbotSmooth", Label = "平滑度", Min = 0, Max = 0.9, Step = 0.1, Suffix = "", Format = "%.1f" },
@@ -217,7 +213,6 @@ local function ensureGui()
     return gui
 end
 
--- FOV 专用 ScreenGui（IgnoreGuiInset = true 保证中心对齐）
 local function ensureFovGui()
     if fovRoot then
         if fovRoot.Parent == nil then attachGui(fovRoot) end
@@ -411,7 +406,6 @@ if useDrawing then
         return inst
     end
 
-    -- Drawing 后端的 FOV 圈
     local okC, c = pcall(drawingNew, "Circle")
     if okC and c then
         fovDrawingCircle = c
@@ -593,28 +587,32 @@ for _ = 1, CONFIG.Pool do
 end
 
 -- ============================================================
--- 面板（ScrollingFrame + 双窗口可拖动）
+-- 面板（UIListLayout + AutomaticCanvasSize）
 -- ============================================================
 local panelConnections = {}
 local statusLabel = nil
 local miniStatusLabel = nil
 local panelFrame = nil
 local miniFrame = nil
-local PANEL_WIDTH = 278
-local PANEL_HEIGHT = 480
-local ROW_HEIGHT = 22
+local scrollFrame = nil
+local PANEL_WIDTH = 290
+local PANEL_HEIGHT = 500
+local ROW_HEIGHT = 24
 
 local function buildPanel()
     local gui = ensureGui()
 
-    -- 主面板
+    local vpHeight = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize.Y) or 800
+    local panelHeight = math.min(PANEL_HEIGHT, vpHeight - 80)
+
     local frame = make("Frame", {
         Name = randomName(),
         Position = UDim2.fromOffset(24, 140),
-        Size = UDim2.fromOffset(PANEL_WIDTH, PANEL_HEIGHT),
+        Size = UDim2.fromOffset(PANEL_WIDTH, panelHeight),
         BackgroundColor3 = C_BACKGROUND,
         BackgroundTransparency = 0.06,
         BorderSizePixel = 0,
+        ClipsDescendants = true,   -- 防子元素溢出到面板外
         ZIndex = 50,
         Visible = CONFIG.Panel,
     }, gui)
@@ -622,15 +620,15 @@ local function buildPanel()
     make("UIStroke", { Color = C_STROKE }, frame)
     panelFrame = frame
 
-    -- 顶部标题栏（拖动区）
+    -- 标题栏
     local header = make("Frame", {
-        Size = UDim2.new(1, 0, 0, 30),
+        Size = UDim2.new(1, 0, 0, 32),
         BackgroundTransparency = 1,
         ZIndex = 51,
     }, frame)
     make("TextLabel", {
-        Position = UDim2.fromOffset(12, 0),
-        Size = UDim2.new(1, -76, 1, 0),
+        Position = UDim2.fromOffset(14, 0),
+        Size = UDim2.new(1, -90, 1, 0),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamBold,
         TextSize = 13,
@@ -640,16 +638,15 @@ local function buildPanel()
         ZIndex = 51,
     }, header)
 
-    -- 最小化按钮（✖ 左边的小横线）
     local minimize = make("TextButton", {
         AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -34, 0.5, 0),
-        Size = UDim2.fromOffset(22, 22),
+        Position = UDim2.new(1, -38, 0.5, 0),
+        Size = UDim2.fromOffset(26, 26),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamBold,
-        TextSize = 16,
+        TextSize = 18,
         TextColor3 = C_MUTED,
-        Text = "\u{2013}", -- –
+        Text = "\u{2013}",
         AutoButtonColor = false,
         ZIndex = 51,
     }, header)
@@ -660,16 +657,15 @@ local function buildPanel()
         if miniFrame then miniFrame.Visible = true end
     end)
 
-    -- 关闭按钮
     local close = make("TextButton", {
         AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -8, 0.5, 0),
-        Size = UDim2.fromOffset(22, 22),
+        Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.fromOffset(26, 26),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamBold,
-        TextSize = 16,
+        TextSize = 18,
         TextColor3 = C_MUTED,
-        Text = "\u{00d7}", -- ×
+        Text = "\u{00d7}",
         AutoButtonColor = false,
         ZIndex = 51,
     }, header)
@@ -681,10 +677,9 @@ local function buildPanel()
         if miniFrame then miniFrame.Visible = false end
     end)
 
-    -- 状态栏
     local status = make("TextLabel", {
-        Position = UDim2.fromOffset(12, 32),
-        Size = UDim2.new(1, -24, 0, 16),
+        Position = UDim2.fromOffset(14, 34),
+        Size = UDim2.new(1, -28, 0, 18),
         BackgroundTransparency = 1,
         Font = Enum.Font.Code,
         TextSize = 11,
@@ -695,48 +690,73 @@ local function buildPanel()
     }, frame)
     statusLabel = status
 
-    -- 滚动区（内容全在里面，防裁切）
+    -- ★ 滚动框：UIListLayout + AutomaticCanvasSize
     local scroll = make("ScrollingFrame", {
-        Position = UDim2.fromOffset(0, 52),
-        Size = UDim2.new(1, 0, 1, -52),
+        Position = UDim2.fromOffset(0, 56),
+        Size = UDim2.new(1, 0, 1, -56),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
-        ScrollBarThickness = 4,
-        ScrollBarImageColor3 = C_MUTED,
-        ScrollBarImageTransparency = 0.5,
+        ScrollBarThickness = 6,
+        ScrollBarImageColor3 = C_TEXT,
+        ScrollBarImageTransparency = 0.25,
         ScrollingDirection = Enum.ScrollingDirection.Y,
+        ElasticBehavior = Enum.ElasticBehavior.Never,
+        ScrollingEnabled = true,
+        Active = true,
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
         CanvasSize = UDim2.fromOffset(0, 0),
+        VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
         ZIndex = 51,
     }, frame)
+    scrollFrame = scroll
 
-    local y = 4
+    -- 布局控制：UIListLayout 自动垂直排列
+    local listLayout = make("UIListLayout", {
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 0),
+        FillDirection = Enum.FillDirection.Vertical,
+        HorizontalAlignment = Enum.HorizontalAlignment.Left,
+    }, scroll)
+
+    -- 内容左右内缩
+    make("UIPadding", {
+        PaddingLeft = UDim.new(0, 12),
+        PaddingRight = UDim.new(0, 12),
+        PaddingTop = UDim.new(0, 4),
+        PaddingBottom = UDim.new(0, 8),
+    }, scroll)
+
+    local order = 0
+    local function nextOrder()
+        order += 1
+        return order
+    end
 
     local function section(text, color)
-        local c = color or C_MUTED
         make("TextLabel", {
-            Position = UDim2.fromOffset(12, y),
-            Size = UDim2.new(1, -24, 0, 14),
+            LayoutOrder = nextOrder(),
+            Size = UDim2.new(1, 0, 0, 18),
             BackgroundTransparency = 1,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
-            TextColor3 = c,
+            TextColor3 = color or C_MUTED,
             TextXAlignment = Enum.TextXAlignment.Left,
             Text = text,
             ZIndex = 51,
         }, scroll)
-        y += 16
     end
 
     local function row(title, getValue, isOn, onClick, highlight)
         local button = make("TextButton", {
-            Position = UDim2.fromOffset(8, y),
-            Size = UDim2.new(1, -16, 0, ROW_HEIGHT - 2),
+            LayoutOrder = nextOrder(),
+            Size = UDim2.new(1, 0, 0, ROW_HEIGHT),
             BackgroundTransparency = 1,
             Text = "",
             AutoButtonColor = false,
             ZIndex = 51,
         }, scroll)
         local label = make("TextLabel", {
+            Position = UDim2.fromOffset(0, 0),
             Size = UDim2.new(1, -80, 1, 0),
             BackgroundTransparency = 1,
             Font = Enum.Font.GothamMedium,
@@ -749,7 +769,7 @@ local function buildPanel()
         local value = make("TextLabel", {
             AnchorPoint = Vector2.new(1, 0),
             Position = UDim2.fromScale(1, 0),
-            Size = UDim2.fromOffset(80, ROW_HEIGHT - 2),
+            Size = UDim2.fromOffset(80, ROW_HEIGHT),
             BackgroundTransparency = 1,
             Font = Enum.Font.GothamBold,
             TextSize = 12,
@@ -764,13 +784,14 @@ local function buildPanel()
             label.TextColor3 = if on then (highlight and C_AIM or C_TEXT) else C_MUTED
         end
         button.MouseEnter:Connect(function() label.TextColor3 = C_ACCENT end)
-        button.MouseLeave:Connect(function() label.TextColor3 = if isOn() then (highlight and C_AIM or C_TEXT) else C_MUTED end)
+        button.MouseLeave:Connect(function()
+            label.TextColor3 = if isOn() then (highlight and C_AIM or C_TEXT) else C_MUTED
+        end)
         button.MouseButton1Click:Connect(function()
             onClick()
             refresh()
         end)
         refresh()
-        y += ROW_HEIGHT
         return refresh
     end
 
@@ -791,7 +812,7 @@ local function buildPanel()
         )
     end
 
-    -- 自瞄（醒目）
+    -- 自瞄
     section("自瞄  (按住 Q 激活)", C_AIM)
     for _, entry in ipairs(AIMBOT_TOGGLE_ROWS) do
         row(
@@ -838,17 +859,17 @@ local function buildPanel()
         )
     end
 
-    -- 图例
-    local legendY = y + 4
-    make("TextLabel", {
-        Position = UDim2.fromOffset(12, legendY),
-        Size = UDim2.new(1, -24, 0, 14),
+    -- 图例（一个整体 Frame，内部绝对布局）
+    section("颜色图例", C_MUTED)
+    local legendItemHeight = 20
+    local legendCount = 5
+    local legendRows = math.ceil(legendCount / 2)
+    local legendHeight = legendRows * legendItemHeight + 4
+
+    local legendFrame = make("Frame", {
+        LayoutOrder = nextOrder(),
+        Size = UDim2.new(1, 0, 0, legendHeight),
         BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        TextColor3 = C_MUTED,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "颜色图例",
         ZIndex = 51,
     }, scroll)
 
@@ -862,18 +883,18 @@ local function buildPanel()
     for index, entry in ipairs(legends) do
         local col = (index - 1) % 2
         local r = math.floor((index - 1) / 2)
-        local x = 12 + col * 130
-        local ly = legendY + 18 + r * 18
+        local x = col * 130
+        local ly = 2 + r * legendItemHeight
         make("Frame", {
-            Position = UDim2.fromOffset(x, ly + 3),
+            Position = UDim2.fromOffset(x, ly + 5),
             Size = UDim2.fromOffset(10, 10),
             BackgroundColor3 = entry.Color,
             BorderSizePixel = 0,
             ZIndex = 51,
-        }, scroll)
+        }, legendFrame)
         make("TextLabel", {
             Position = UDim2.fromOffset(x + 16, ly),
-            Size = UDim2.fromOffset(110, 16),
+            Size = UDim2.fromOffset(110, legendItemHeight),
             BackgroundTransparency = 1,
             Font = Enum.Font.GothamMedium,
             TextSize = 11,
@@ -881,14 +902,13 @@ local function buildPanel()
             TextXAlignment = Enum.TextXAlignment.Left,
             Text = entry.Label,
             ZIndex = 51,
-        }, scroll)
+        }, legendFrame)
     end
 
     -- 说明
-    local noteY = legendY + 18 + 3 * 18 + 6
-    make("TextLabel", {
-        Position = UDim2.fromOffset(12, noteY),
-        Size = UDim2.new(1, -24, 0, 62),
+    local note = make("TextLabel", {
+        LayoutOrder = nextOrder(),
+        Size = UDim2.new(1, 0, 0, 66),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamMedium,
         TextSize = 10,
@@ -896,14 +916,14 @@ local function buildPanel()
         TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Top,
         TextWrapped = true,
-        Text = "颜色取自 Player.Team.TeamColor。\n自瞄不锁队友、不锁身份不明。\n“隐藏”= 游戏把玩家移走，“未知”= 认不出身份。",
+        Text = "颜色取自 Player.Team.TeamColor。\n自瞄不锁队友、不锁身份不明。\n手机端可触摸拖动面板和小窗。",
         ZIndex = 51,
     }, scroll)
 
-    local bottomY = noteY + 66
+    -- 底部提示
     make("TextLabel", {
-        Position = UDim2.fromOffset(12, bottomY),
-        Size = UDim2.new(1, -24, 0, 14),
+        LayoutOrder = nextOrder(),
+        Size = UDim2.new(1, 0, 0, 18),
         BackgroundTransparency = 1,
         Font = Enum.Font.Code,
         TextSize = 10,
@@ -913,36 +933,38 @@ local function buildPanel()
         ZIndex = 51,
     }, scroll)
 
-    scroll.CanvasSize = UDim2.fromOffset(0, bottomY + 20)
+    -- ============== 自动画布双保险 ==============
+    -- 自动模式若 1 秒后 CanvasSize 仍为 0（老执行器不支持 AutomaticCanvasSize）
+    -- 则切手动：监听 listLayout.AbsoluteContentSize
+    task.delay(1, function()
+        if not scroll or not scroll.Parent then return end
+        if scroll.CanvasSize.Y.Offset < 10 then
+            pcall(function()
+                scroll.AutomaticCanvasSize = Enum.AutomaticSize.None
+                scroll.CanvasSize = UDim2.fromOffset(0, listLayout.AbsoluteContentSize.Y + 40)
+                listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+                    scroll.CanvasSize = UDim2.fromOffset(0, listLayout.AbsoluteContentSize.Y + 40)
+                end)
+            end)
+        end
+    end)
 
-    -- 主面板拖动（通过标题栏）
+    -- ============== 主面板拖动（PC 鼠标 + 手机触摸） ==============
     local dragging, dragStart, startPos = false, Vector2.zero, UDim2.fromOffset(0, 0)
     table.insert(panelConnections, header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
             dragStart = input.Position
             startPos = frame.Position
         end
     end))
-    table.insert(panelConnections, UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
-    end))
-    table.insert(panelConnections, UserInputService.InputChanged:Connect(function(input)
-        if not dragging or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-        local d = input.Position - dragStart
-        frame.Position = UDim2.new(
-            startPos.X.Scale, startPos.X.Offset + d.X,
-            startPos.Y.Scale, startPos.Y.Offset + d.Y
-        )
-    end))
 
-    -- ========================================
-    -- 小悬浮窗
-    -- ========================================
+    -- ============== 小悬浮窗 ==============
     local mini = make("Frame", {
         Name = randomName(),
         Position = UDim2.fromOffset(24, 140),
-        Size = UDim2.fromOffset(210, 30),
+        Size = UDim2.fromOffset(230, 32),
         BackgroundColor3 = C_BACKGROUND,
         BackgroundTransparency = 0.08,
         BorderSizePixel = 0,
@@ -953,22 +975,21 @@ local function buildPanel()
     make("UIStroke", { Color = C_STROKE }, mini)
     miniFrame = mini
 
-    -- 拖动把手 "≡"
     make("TextLabel", {
-        Position = UDim2.fromOffset(8, 0),
-        Size = UDim2.fromOffset(16, 30),
+        Position = UDim2.fromOffset(10, 0),
+        Size = UDim2.fromOffset(18, 32),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamBold,
-        TextSize = 14,
+        TextSize = 16,
         TextColor3 = C_MUTED,
         TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "\u{2261}", -- ≡
+        Text = "\u{2261}",
         ZIndex = 51,
     }, mini)
 
     local miniStatus = make("TextLabel", {
-        Position = UDim2.fromOffset(26, 0),
-        Size = UDim2.new(1, -58, 1, 0),
+        Position = UDim2.fromOffset(30, 0),
+        Size = UDim2.new(1, -64, 1, 0),
         BackgroundTransparency = 1,
         Font = Enum.Font.Code,
         TextSize = 11,
@@ -982,10 +1003,10 @@ local function buildPanel()
     local expand = make("TextButton", {
         AnchorPoint = Vector2.new(1, 0.5),
         Position = UDim2.new(1, -6, 0.5, 0),
-        Size = UDim2.fromOffset(22, 22),
+        Size = UDim2.fromOffset(26, 26),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamBold,
-        TextSize = 16,
+        TextSize = 18,
         TextColor3 = C_MUTED,
         Text = "+",
         AutoButtonColor = false,
@@ -998,25 +1019,43 @@ local function buildPanel()
         frame.Visible = true
     end)
 
-    -- 小悬浮窗拖动（整个 mini 空白区都可拖动，≡ 图标和状态文字都触发）
+    -- 小窗拖动（PC 鼠标 + 手机触摸）
     local miniDrag, miniStart, miniPos = false, Vector2.zero, UDim2.fromOffset(0, 0)
     table.insert(panelConnections, mini.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
             miniDrag = true
             miniStart = input.Position
             miniPos = mini.Position
         end
     end))
+
+    -- 统一的结束/移动处理
     table.insert(panelConnections, UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then miniDrag = false end
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+            miniDrag = false
+        end
     end))
+
     table.insert(panelConnections, UserInputService.InputChanged:Connect(function(input)
-        if not miniDrag or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-        local d = input.Position - miniStart
-        mini.Position = UDim2.new(
-            miniPos.X.Scale, miniPos.X.Offset + d.X,
-            miniPos.Y.Scale, miniPos.Y.Offset + d.Y
-        )
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement
+            and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        if dragging then
+            local d = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y
+            )
+        end
+        if miniDrag then
+            local d = input.Position - miniStart
+            mini.Position = UDim2.new(
+                miniPos.X.Scale, miniPos.X.Offset + d.X,
+                miniPos.Y.Scale, miniPos.Y.Offset + d.Y
+            )
+        end
     end))
 
     return frame
@@ -1249,14 +1288,12 @@ RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value +
     local camera = Workspace.CurrentCamera
     if not camera then return end
 
-    -- FOV 圈显示
     local showFov = CONFIG.Aimbot and CONFIG.ShowFOV
     local vp = camera.ViewportSize
 
     if fovDrawingCircle then
         fovDrawingCircle.Visible = showFov
         if showFov then
-            -- Drawing 坐标原点 = 屏幕左上角，中心就是 vp/2
             fovDrawingCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
             fovDrawingCircle.Radius = CONFIG.AimbotFOV
         end
@@ -1271,7 +1308,6 @@ RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value +
         end
     end
 
-    -- 自瞄
     if not CONFIG.Aimbot then
         state.aimTarget = 0
         return
@@ -1428,6 +1464,8 @@ function api.GetStatus()
         skippedTeam = state.skippedTeam, outOfRange = state.outOfRange,
         offscreen = state.offscreen, unknownPlayer = state.unknownPlayer,
         aimTarget = state.aimTarget, errors = state.errors, lastError = state.lastError,
+        canvasY = scrollFrame and scrollFrame.CanvasSize.Y.Offset or 0,
+        viewportY = scrollFrame and scrollFrame.AbsoluteSize.Y or 0,
         guiParent = uiRoot and uiRoot.Parent and uiRoot.Parent:GetFullName() or "无",
     }
 end
