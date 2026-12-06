@@ -1,14 +1,12 @@
 --!strict
 --[[
-    KONTRA ESP + 静默自瞄  (v17 · 敌方阵营透视)
+    KONTRA ESP + 静默自瞄  (v18 · 缓存修复 + Hook 透明)
 
-    v17 核心：
-      * EnemyOnly：只透"游戏判定我能造成伤害"的目标（敌对方）
-      * 队友 / 观战者 / 身份未知 → 不画
-      * 透视无视墙（墙后敌人照样透）
-      * 静默自瞄也用同一过滤，只锁敌人
-
-    可选：RequireLineOfSight（默认关）= 再叠加视线检测
+    v18 改动：
+      * 分类缓存：敌人身份短暂读不到时用 2.5s 内历史分类，ESP 不再闪烁
+      * Hook 支持检测：启动时打印，面板和状态栏显示"可用/不可用"
+      * 状态栏显示"缓存 N"——靠缓存识别的目标数
+      * MaxDistance 默认放宽到 3000
 ]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
@@ -20,16 +18,34 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
+-- ============================================================
+-- Hook 支持检测（在脚本启动第一时间做）
+-- ============================================================
+local function probeExec(name)
+    local ok, v = pcall(function() return rawget(getgenv(), name) end)
+    if ok and type(v) == "function" then return v end
+    local ok2, v2 = pcall(function() return _G[name] end)
+    if ok2 and type(v2) == "function" then return v2 end
+    return nil
+end
+
+local HOOK_SUPPORT = {
+    hookfunction = probeExec("hookfunction") ~= nil,
+    hookmetamethod = probeExec("hookmetamethod") ~= nil,
+    getnamecallmethod = probeExec("getnamecallmethod") ~= nil,
+    restorefunction = probeExec("restorefunction") ~= nil,
+}
+local HOOK_AVAILABLE = HOOK_SUPPORT.hookfunction or (HOOK_SUPPORT.hookmetamethod and HOOK_SUPPORT.getnamecallmethod)
+
 local CONFIG = {
     Enabled=true, ToggleKey=Enum.KeyCode.RightShift, PanelKey=Enum.KeyCode.RightControl,
     Panel=true, Backend="auto",
     ShowBoxes=true, ShowNames=true, ShowHealth=true, ShowDistance=true, BoxThickness=1,
-    -- 核心：只透敌人（能造成伤害的目标）
-    EnemyOnly=true,       -- 只画确认是敌人的目标
-    ShowUnknown=false,    -- 身份未知时是否画（默认不画=保守）
-    RequireLineOfSight=false, -- 额外叠加视线检测（默认关，墙后也透）
+    EnemyOnly=true,
+    ShowUnknown=false,
+    RequireLineOfSight=false,
     LastSeen=true, LastSeenDuration=6, SelfTest=true, Debug=false,
-    MaxDistance=2000,
+    MaxDistance=3000,
     Aimbot=false, AimbotKey=Enum.KeyCode.Q,
     AimbotFOV=150, ShowFOV=true, ShowAimButton=true,
     TeamColor=Color3.fromRGB(110,220,140), GhostColor=Color3.fromRGB(152,152,168),
@@ -68,6 +84,7 @@ local C_MUTED=Color3.fromRGB(141,141,153)
 local C_ACCENT=Color3.fromRGB(255,59,127)
 local C_AIM=Color3.fromRGB(255,176,74)
 local C_STOP=Color3.fromRGB(255,80,60)
+local C_OK=Color3.fromRGB(110,220,140)
 
 local function randomName()
     local a="abcdefghijklmnopqrstuvwxyz0123456789"; local t={}
@@ -292,24 +309,58 @@ local function isSameTeam(player, localTeam): boolean
     local t=readTeam(player,nil)
     return t~=nil and t==localTeam and t~="Spectator"
 end
-
--- v17 核心：目标分类 enemy / teammate / spectator / unknown
 local function classifyTarget(player, character, localTeam): string
     if player == nil then
-        return "unknown"
+        -- 即使 player 为 nil，也尝试从 character 读 team
+        local team = readTeam(nil, character)
+        if team == nil then return "unknown" end
+        if team == "Spectator" then return "spectator" end
+        if localTeam == nil then return "unknown" end
+        return if team == localTeam then "teammate" else "enemy"
     end
-    -- 优先原生 Team 对象比较
     if player.Team ~= nil and LocalPlayer.Team ~= nil then
         if player.Team == LocalPlayer.Team then return "teammate" end
         return "enemy"
     end
-    -- attribute 字符串比较
     local team = readTeam(player, character)
     if team == "Spectator" then return "spectator" end
     if localTeam == nil or team == nil then return "unknown" end
     if team == localTeam then return "teammate" end
     return "enemy"
 end
+
+-- ============================================================
+-- v18 核心：分类缓存（解决 ESP 闪烁）
+-- ============================================================
+local classCache = {}          -- [character] = {cls=string, time=number}
+local CLASS_CACHE_TTL = 2.5    -- 2.5 秒内保持上次非 unknown 分类
+
+local function classifyCached(player, character, localTeam): (string, boolean)
+    local current = classifyTarget(player, character, localTeam)
+    local now = os.clock()
+    if current ~= "unknown" then
+        classCache[character] = {cls=current, time=now}
+        return current, false
+    end
+    local cached = classCache[character]
+    if cached and now - cached.time < CLASS_CACHE_TTL then
+        return cached.cls, true
+    end
+    return "unknown", false
+end
+
+-- 定期清理缓存（防止内存泄漏）
+task.spawn(function()
+    while true do
+        task.wait(10)
+        local now = os.clock()
+        for char, entry in pairs(classCache) do
+            if char == nil or char.Parent == nil or (now - entry.time) > CLASS_CACHE_TTL * 2 then
+                classCache[char] = nil
+            end
+        end
+    end
+end)
 
 local function readName(character): string
     local tag=character:FindFirstChild("NameTag")
@@ -340,15 +391,16 @@ local function readMaxHealth(character, player): number
     if h and h.MaxHealth>0 then return h.MaxHealth end
     return 100
 end
-local function colorFor(player, character, team, isTeammate): Color3
+local function colorFor(player, character, team, isTeammate, cls): Color3
     if isTeammate then return CONFIG.TeamColor end
     if player and player.Team then return player.Team.TeamColor.Color end
     if team~=nil then return TEAM_COLORS[team] or CONFIG.CustomColor end
+    if cls == "unknown" then return CONFIG.UnknownColor end
     return CONFIG.UnknownColor
 end
 
 -- ============================================================
--- 可选：视线检测（默认关）
+-- 可选：视线检测
 -- ============================================================
 local losParams = RaycastParams.new()
 losParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -359,15 +411,12 @@ local function refreshLosFilter()
     losParams.FilterDescendantsInstances = exclude
 end
 refreshLosFilter()
-
 local losCache = {}
 local LOS_TTL = 0.05
-
 local function hasLineOfSight(character, camera): boolean
     local cached = losCache[character]
     local now = os.clock()
     if cached and now - cached.t < LOS_TTL then return cached.v end
-
     refreshLosFilter()
     local origin = camera.CFrame.Position
     local head = character:FindFirstChild("Head")
@@ -477,6 +526,7 @@ local state={
     running=true, errors=0, targets=0, ghosts=0, characters=0,
     skippedSelf=0, skippedTeam=0, skippedSpectator=0, skippedUnknown=0,
     outOfRange=0, offscreen=0, parked=0,
+    cacheHit=0,     -- v18：靠缓存识别的目标数（当前帧）
     aimTotal=0, aimSkippedTeam=0, aimSkippedDead=0, aimSkippedOffscreen=0,
     aimSource="无",
     silentLockedHead=nil, silentAimActive=false,
@@ -510,12 +560,15 @@ end
 local function tryInstallHook()
     if state.hookInstalled then return end
 
-    local hf = rawget(Environment,"hookfunction")
-    if type(hf)~="function" then hf = (function() local ok,v=pcall(function() return hookfunction end); if ok then return v end end)() end
-    local rf = rawget(Environment,"restorefunction")
-    if type(rf)~="function" then rf = (function() local ok,v=pcall(function() return restorefunction end); if ok then return v end end)() end
+    if not HOOK_AVAILABLE then
+        state.hookMode = "不支持"
+        return
+    end
 
-    if type(hf)=="function" then
+    local hf = probeExec("hookfunction")
+    local rf = probeExec("restorefunction")
+
+    if hf then
         local ok,err = pcall(function()
             local oldRaycast
             oldRaycast = hf(Workspace.Raycast, function(self, origin, direction, params)
@@ -532,7 +585,7 @@ local function tryInstallHook()
                 return oldRaycast(self, origin, direction, params)
             end)
             restoreHook = function()
-                if type(rf)=="function" then pcall(rf, oldRaycast)
+                if rf then pcall(rf, oldRaycast)
                 else pcall(function() Workspace.Raycast = oldRaycast end) end
             end
         end)
@@ -544,12 +597,10 @@ local function tryInstallHook()
         warn("[silent] hookfunction 安装失败: "..tostring(err))
     end
 
-    local hmm = rawget(Environment,"hookmetamethod")
-    if type(hmm)~="function" then hmm = (function() local ok,v=pcall(function() return hookmetamethod end); if ok then return v end end)() end
-    local gnm = rawget(Environment,"getnamecallmethod")
-    if type(gnm)~="function" then gnm = (function() local ok,v=pcall(function() return getnamecallmethod end); if ok then return v end end)() end
+    local hmm = probeExec("hookmetamethod")
+    local gnm = probeExec("getnamecallmethod")
 
-    if type(hmm)=="function" and type(gnm)=="function" then
+    if hmm and gnm then
         local ok,err = pcall(function()
             local oldNamecall
             oldNamecall = hmm(game, "__namecall", function(self, ...)
@@ -569,7 +620,7 @@ local function tryInstallHook()
                 return oldNamecall(self, ...)
             end)
             restoreHook = function()
-                if type(rf)=="function" then pcall(rf, oldNamecall)
+                if rf then pcall(rf, oldNamecall)
                 else pcall(function() getrawmetatable(game).__namecall = oldNamecall end) end
             end
         end)
@@ -581,8 +632,8 @@ local function tryInstallHook()
         warn("[silent] hookmetamethod 安装失败: "..tostring(err))
     end
 
-    state.hookMode = "none"
-    warn("[silent] 当前执行器不支持 hookfunction 或 hookmetamethod，静默自瞄不可用")
+    state.hookMode = "fail"
+    warn("[silent] hook 安装失败（API 存在但被保护/异常）")
 end
 
 local function removeHook()
@@ -590,7 +641,7 @@ local function removeHook()
     if restoreHook then pcall(restoreHook) end
     restoreHook = nil
     state.hookInstalled = false
-    state.hookMode = "none"
+    state.hookMode = if HOOK_AVAILABLE then "none" else "不支持"
 end
 
 if CONFIG.Aimbot then
@@ -603,7 +654,7 @@ end
 local panelConnections={}
 local statusLabel=nil; local miniStatusLabel=nil
 local panelFrame=nil; local miniFrame=nil; local scrollFrame=nil
-local PANEL_WIDTH=290; local PANEL_HEIGHT=580; local ROW_HEIGHT=24
+local PANEL_WIDTH=290; local PANEL_HEIGHT=600; local ROW_HEIGHT=24
 
 local function buildPanel()
     local gui=ensureGui()
@@ -657,13 +708,42 @@ local function buildPanel()
         local hi = (e.Key=="EnemyOnly")
         row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function() CONFIG[e.Key]=not CONFIG[e.Key]; if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end end; saveSettings() end,hi)
     end
+
+    -- Hook 支持状态（只读信息展示）
+    section("自瞄 Hook 支持",C_MUTED)
+    local hookInfoText = string.format(
+        "hookfunction: %s   hookmetamethod: %s\nrestorefunction: %s   getnamecallmethod: %s\n→ 静默自瞄: %s",
+        (HOOK_SUPPORT.hookfunction and "✓" or "✗"),
+        (HOOK_SUPPORT.hookmetamethod and "✓" or "✗"),
+        (HOOK_SUPPORT.restorefunction and "✓" or "✗"),
+        (HOOK_SUPPORT.getnamecallmethod and "✓" or "✗"),
+        (HOOK_AVAILABLE and "可用" or "不可用")
+    )
+    local hookLabel = make("TextLabel",{
+        LayoutOrder=no(),Size=UDim2.new(1,0,0,58),BackgroundTransparency=1,
+        Font=Enum.Font.Code,TextSize=10,
+        TextColor3=if HOOK_AVAILABLE then C_OK else C_MUTED,
+        TextXAlignment=Enum.TextXAlignment.Left,
+        TextYAlignment=Enum.TextYAlignment.Top,
+        TextWrapped=true, Text=hookInfoText, ZIndex=51,
+    },scroll)
+
     section("静默自瞄  (点击右下角按钮)",C_AIM)
     for _,e in ipairs(AIMBOT_TOGGLE_ROWS) do
-        row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function()
+        row(e.Label,function()
+            if e.Key=="Aimbot" and not HOOK_AVAILABLE then return "不可用" end
+            return if CONFIG[e.Key]==true then "开" else "关"
+        end,function() return CONFIG[e.Key]==true end,function()
             CONFIG[e.Key]=not CONFIG[e.Key]
             if e.Key=="ShowAimButton" and aimTouchBtn then aimTouchBtn.Visible=CONFIG.ShowAimButton end
             if e.Key=="Aimbot" then
-                if CONFIG.Aimbot then task.spawn(tryInstallHook) else removeHook() end
+                if CONFIG.Aimbot then
+                    if HOOK_AVAILABLE then
+                        task.spawn(tryInstallHook)
+                    else
+                        warn("[silent] 当前执行器不支持 hook，静默自瞄无法使用")
+                    end
+                else removeHook() end
             end
             saveSettings()
         end,true)
@@ -691,7 +771,7 @@ local function buildPanel()
         make("Frame",{Position=UDim2.fromOffset(x,ly+5),Size=UDim2.fromOffset(10,10),BackgroundColor3=e.Color,BorderSizePixel=0,ZIndex=51},lf)
         make("TextLabel",{Position=UDim2.fromOffset(x+16,ly),Size=UDim2.fromOffset(110,20),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text=e.Label,ZIndex=51},lf)
     end
-    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,120),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="【v17 敌人透视】\n默认只透「能造成伤害」的敌人：\n  队友/观战/未知 → 不画\n  敌对方 → 画（墙后也画）\n身份未知时默认不画（保守）。\n可视情况开「身份未知也透」。\n「再叠加视线检测」默认关。",ZIndex=51},scroll)
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,130),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="【v18 修复】\n分类缓存 2.5s：身份抖动不再闪烁。\n状态栏「缓存 N」=靠缓存识别数。\nHook 支持状态见上方表格。\n状态栏 hook=none/不支持 = 装不上。",ZIndex=51},scroll)
     make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="RShift 开关 · RCtrl 面板 · 点击瞄按钮",ZIndex=51},scroll)
 
     task.delay(1,function()
@@ -750,9 +830,9 @@ local function buildPanel()
 end
 
 -- ============================================================
--- 目标收集（v17：按可造成伤害过滤）
+-- 目标收集（v18：用分类缓存）
 -- ============================================================
-type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean, cls: string}
+type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean, cls: string, fromCache: boolean}
 
 local function collectTargets(camera)
     local origin=camera.CFrame.Position
@@ -772,21 +852,20 @@ local function collectTargets(camera)
         end
         if dist>50000 then state.parked+=1; continue end
 
-        local cls = classifyTarget(p, ch, localTeam)
+        -- v18：使用分类缓存
+        local cls, fromCache = classifyCached(p, ch, localTeam)
+        if fromCache then state.cacheHit += 1 end
 
-        -- v17 核心过滤：只透能造成伤害的目标
         if CONFIG.EnemyOnly then
             if cls == "teammate" then state.skippedTeam+=1; continue end
             if cls == "spectator" then state.skippedSpectator+=1; continue end
             if cls == "unknown" then
                 if not CONFIG.ShowUnknown then state.skippedUnknown+=1; continue end
             end
-            -- cls == "enemy" 继续
         end
 
         if dist>CONFIG.MaxDistance then state.outOfRange+=1; continue end
 
-        -- 可选：视线检测
         if CONFIG.RequireLineOfSight and not hasLineOfSight(ch, camera) then
             state.offscreen+=1
             continue
@@ -796,7 +875,7 @@ local function collectTargets(camera)
         table.insert(candidates,{
             character=ch,player=p,team=team,
             root=root,head=head,distance=dist,
-            isTeammate=(cls=="teammate"),cls=cls
+            isTeammate=(cls=="teammate"),cls=cls,fromCache=fromCache
         })
     end
     table.sort(candidates,function(a,b) return a.distance<b.distance end)
@@ -813,7 +892,7 @@ local function drawTarget(slot,camera,target)
     local topY=hp.Y; local h=math.abs(fp.Y-topY)
     if h<=6 then state.offscreen+=1; return false end
     local w=h*0.44; local cx=(hp.X+fp.X)*0.5
-    local color=colorFor(target.player,target.character,target.team,target.isTeammate)
+    local color=colorFor(target.player,target.character,target.team,target.isTeammate,target.cls)
     local isLocked = (target.head == state.silentLockedHead)
     if CONFIG.ShowBoxes then
         if isLocked then
@@ -853,6 +932,7 @@ local function update()
     state.characters=#getCharacters()
     state.skippedSelf=0; state.skippedTeam=0; state.skippedSpectator=0; state.skippedUnknown=0
     state.outOfRange=0; state.offscreen=0; state.parked=0; state.ghosts=0; state.targets=0
+    state.cacheHit=0
     if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end return end
     local used=0; local drawn={}
     for _,t in ipairs(collectTargets(camera)) do
@@ -873,7 +953,6 @@ local function update()
             if used>=#slots then break end
             local age=now-rec.time
             local hidden=not drawn[p]
-            -- 残影也只画敌人
             local allowed
             if CONFIG.EnemyOnly then
                 allowed = (rec.team ~= nil and localTeam ~= nil and rec.team ~= localTeam and rec.team ~= "Spectator")
@@ -891,7 +970,7 @@ local function update()
 end
 
 -- ============================================================
--- 静默自瞄 tick（只锁敌人）
+-- 静默自瞄 tick
 -- ============================================================
 local function getSilentAimTarget()
     local camera=Workspace.CurrentCamera
@@ -910,8 +989,7 @@ local function getSilentAimTarget()
         local p=resolvePlayer(ch)
         if p==LocalPlayer then continue end
 
-        -- 只锁敌人
-        local cls = classifyTarget(p, ch, localTeam)
+        local cls = classifyCached(p, ch, localTeam)
         if cls ~= "enemy" then
             if cls=="teammate" then state.aimSkippedTeam+=1 end
             continue
@@ -969,7 +1047,7 @@ RunService:BindToRenderStep(silentTickName, Enum.RenderPriority.Camera.Value + 1
         else
             state.silentLockedHead = nil
             state.silentAimActive = false
-            state.aimSource = if not state.hookInstalled then "hook失效" else "待激活"
+            state.aimSource = if not state.hookInstalled then (if HOOK_AVAILABLE then "hook失效" else "执行器不支持") else "待激活"
         end
     else
         state.silentLockedHead = nil
@@ -1020,21 +1098,24 @@ task.spawn(function()
     while state.running do
         local parts={}
         table.insert(parts,string.format("绘制 %d",state.targets))
-        if state.skippedTeam>0 then table.insert(parts,string.format("队友%d",state.skippedTeam)) end
-        if state.skippedSpectator>0 then table.insert(parts,string.format("观战%d",state.skippedSpectator)) end
-        if state.skippedUnknown>0 then table.insert(parts,string.format("未知%d",state.skippedUnknown)) end
+        if state.cacheHit>0 then table.insert(parts,string.format("缓存 %d",state.cacheHit)) end
+        if state.skippedTeam>0 then table.insert(parts,string.format("队友 %d",state.skippedTeam)) end
+        if state.skippedSpectator>0 then table.insert(parts,string.format("观战 %d",state.skippedSpectator)) end
+        if state.skippedUnknown>0 then table.insert(parts,string.format("未知 %d",state.skippedUnknown)) end
         if state.ghosts>0 then table.insert(parts,string.format("残影 %d",state.ghosts)) end
-        if state.parked>0 then table.insert(parts,string.format("隐藏%d",state.parked)) end
+        if state.parked>0 then table.insert(parts,string.format("隐藏 %d",state.parked)) end
         if CONFIG.Aimbot then
             if state.silentAimActive then
-                table.insert(parts,string.format("★ 静默锁定[%s]",state.aimSource))
+                table.insert(parts,string.format("★ 锁定[%s]",state.aimSource))
+            elseif not HOOK_AVAILABLE then
+                table.insert(parts,"自瞄不可用")
             elseif state.hookInstalled then
                 table.insert(parts,string.format("[%s]目%d",state.aimSource,state.aimTotal))
             else
                 table.insert(parts,string.format("hook=%s",state.hookMode))
             end
         end
-        if state.errors>0 then table.insert(parts,string.format("错误%d",state.errors)) end
+        if state.errors>0 then table.insert(parts,string.format("错误 %d",state.errors)) end
         local text=table.concat(parts,"  ·  ")
         if statusLabel then
             statusLabel.Text=text
@@ -1058,7 +1139,8 @@ function api.SetConfig(k,v)
     if CONFIG[k]~=nil then
         CONFIG[k]=v; saveSettings()
         if k=="Aimbot" then
-            if v then task.spawn(tryInstallHook) else removeHook() end
+            if v and HOOK_AVAILABLE then task.spawn(tryInstallHook)
+            elseif not v then removeHook() end
         end
     end
 end
@@ -1066,12 +1148,12 @@ function api.GetConfig() return CONFIG end
 function api.GetStatus()
     return {
         backend=backendName,
+        hookSupport=HOOK_SUPPORT, hookAvailable=HOOK_AVAILABLE,
         characters=state.characters, targets=state.targets,
-        ghosts=state.ghosts, parked=state.parked,
+        ghosts=state.ghosts, parked=state.parked, cacheHit=state.cacheHit,
         skippedTeam=state.skippedTeam, skippedSpectator=state.skippedSpectator,
         skippedUnknown=state.skippedUnknown, skippedSelf=state.skippedSelf,
         enemyOnly=CONFIG.EnemyOnly, showUnknown=CONFIG.ShowUnknown,
-        requireLineOfSight=CONFIG.RequireLineOfSight,
         silentAimActive=state.silentAimActive, hookInstalled=state.hookInstalled,
         hookMode=state.hookMode, hookRedirects=state.hookRedirects,
         errors=state.errors, lastError=state.lastError,
@@ -1099,6 +1181,15 @@ buildPanel()
 ensureAimButton()
 showSelfTest()
 
-print(string.format("[ESP] 就绪 后端=%s · %d 槽位",backendName,CONFIG.Pool))
-print("[ESP] v17：只透敌人（能造成伤害的目标）；队友/观战/未知不画")
-print("[ESP] 敌人无视墙，即使墙后也透。")
+-- 启动时打印诊断
+print(string.format("[ESP] 就绪 后端=%s · %d 槽位 · 分类缓存 2.5s",backendName,CONFIG.Pool))
+print("[ESP] Hook 支持情况：")
+print(string.format("  hookfunction      = %s", HOOK_SUPPORT.hookfunction and "✓" or "✗"))
+print(string.format("  hookmetamethod    = %s", HOOK_SUPPORT.hookmetamethod and "✓" or "✗"))
+print(string.format("  getnamecallmethod = %s", HOOK_SUPPORT.getnamecallmethod and "✓" or "✗"))
+print(string.format("  restorefunction   = %s", HOOK_SUPPORT.restorefunction and "✓" or "✗"))
+if HOOK_AVAILABLE then
+    print("[ESP] → 静默自瞄可用")
+else
+    print("[ESP] ⚠ 静默自瞄不可用（Delta 手机端多数版本不支持 hook）")
+end
