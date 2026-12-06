@@ -1,13 +1,10 @@
 --!strict
 --[[
-    KONTRA ESP  (v19 · 修复误判/闪烁 + 诊断)
-
-    v19 修复：
-      * ShowUnknown 默认 true（隐藏不了就显示）
-      * classifyCached 缓存优先（2.5s 锁定分类，彻底防抖）
-      * classifyTarget 优先 attribute 再 Player.Team（防同队误判）
-      * 面板加"分类诊断"按钮，一键 dump 全部角色分类
-      * 状态栏显示：绘制/队友/观战/未知/残影/隐藏
+    KONTRA ESP  (v21 · 纯透视纯净版)
+    
+    - 移除全部自瞄、Hook、FOV 圈逻辑
+    - 保留并优化绿色名字队友过滤
+    - 保留血量、名字、距离、残影、方框绘制
 ]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
@@ -24,12 +21,10 @@ local CONFIG = {
     Panel=true, Backend="auto",
     ShowBoxes=true, ShowNames=true, ShowHealth=true, ShowDistance=true, BoxThickness=1,
     EnemyOnly=true,
-    ShowUnknown=true,         -- v19：默认 true，只隐藏确认队友
+    ShowUnknown=true,         -- 默认显示未知（绿色名字队友已被强制过滤）
     RequireLineOfSight=false,
     LastSeen=true, LastSeenDuration=6, SelfTest=true, Debug=false,
     MaxDistance=3000,
-    Aimbot=false, AimbotKey=Enum.KeyCode.Q,
-    AimbotFOV=150, ShowFOV=true, ShowAimButton=true,
     TeamColor=Color3.fromRGB(110,220,140), GhostColor=Color3.fromRGB(152,152,168),
     CustomColor=Color3.fromRGB(255,59,127), UnknownColor=Color3.fromRGB(200,200,210),
     Pool=15, StudsPerMeter=0.28,
@@ -41,7 +36,7 @@ local TOGGLE_ROWS = {
     {Key="Enabled",Label="ESP 总开关"},{Key="ShowBoxes",Label="人物方框"},
     {Key="ShowNames",Label="玩家名字"},{Key="ShowHealth",Label="血量条"},
     {Key="ShowDistance",Label="距离显示"},
-    {Key="EnemyOnly",Label="只透能伤目标"},
+    {Key="EnemyOnly",Label="过滤队友"},
     {Key="ShowUnknown",Label="未知目标也显示"},
     {Key="RequireLineOfSight",Label="加视线检测"},
     {Key="LastSeen",Label="残影标记"},
@@ -50,22 +45,14 @@ local RANGE_ROWS = {
     {Key="MaxDistance",Label="探测半径",Min=100,Max=5000,Step=100,Suffix=" 格",Format="%d"},
     {Key="LastSeenDuration",Label="残影时长",Min=1,Max=30,Step=1,Suffix=" 秒",Format="%d"},
 }
-local AIMBOT_TOGGLE_ROWS = {
-    {Key="Aimbot",Label="静默自瞄（点击按钮）"},{Key="ShowFOV",Label="显示 FOV 圈"},
-    {Key="ShowAimButton",Label="显示瞄准按钮"},
-}
-local AIMBOT_NUMBER_ROWS = {
-    {Key="AimbotFOV",Label="FOV 半径",Min=50,Max=400,Step=25,Suffix=" 像素",Format="%d"},
-}
 local TEAM_COLORS = {T=Color3.fromRGB(255,176,74),CT=Color3.fromRGB(96,165,250),Spectator=Color3.fromRGB(150,150,160)}
-local SAVE_KEYS = {"Enabled","MaxDistance","ShowBoxes","ShowNames","ShowHealth","ShowDistance","EnemyOnly","ShowUnknown","RequireLineOfSight","LastSeen","LastSeenDuration","BoxThickness","Aimbot","ShowFOV","AimbotFOV","ShowAimButton"}
+local SAVE_KEYS = {"Enabled","MaxDistance","ShowBoxes","ShowNames","ShowHealth","ShowDistance","EnemyOnly","ShowUnknown","RequireLineOfSight","LastSeen","LastSeenDuration","BoxThickness"}
 local C_BACKGROUND=Color3.fromRGB(16,16,20)
 local C_STROKE=Color3.fromRGB(58,58,70)
 local C_TEXT=Color3.fromRGB(230,230,236)
 local C_MUTED=Color3.fromRGB(141,141,153)
 local C_ACCENT=Color3.fromRGB(255,59,127)
 local C_AIM=Color3.fromRGB(255,176,74)
-local C_STOP=Color3.fromRGB(255,80,60)
 
 local function randomName()
     local a="abcdefghijklmnopqrstuvwxyz0123456789"; local t={}
@@ -102,9 +89,7 @@ local function loadSettings()
 end
 loadSettings()
 
-local uiRoot=nil; local fovRoot=nil; local fovCircleGui=nil
-local aimButtonRoot=nil; local aimTouchBtn=nil; local aimBtnLabel=nil
-
+local uiRoot=nil
 local function attachGui(gui)
     local syn=rawget(Environment,"syn")
     if type(syn)=="table" and type(syn.protect_gui)=="function" then
@@ -131,65 +116,6 @@ local function ensureGui()
     local gui=make("ScreenGui",{Name=randomName(),ResetOnSpawn=false,IgnoreGuiInset=false,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
     attachGui(gui); uiRoot=gui; return gui
 end
-local function ensureFovGui()
-    if fovRoot then if fovRoot.Parent==nil then attachGui(fovRoot) end return fovRoot end
-    local gui=make("ScreenGui",{Name="FOV_"..randomName(),ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=100,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
-    attachGui(gui); fovRoot=gui
-    local circle=make("Frame",{AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),Size=UDim2.fromOffset(CONFIG.AimbotFOV*2,CONFIG.AimbotFOV*2),BackgroundTransparency=1,BorderSizePixel=0,Visible=false},gui)
-    make("UICorner",{CornerRadius=UDim.new(1,0)},circle)
-    make("UIStroke",{Color=C_AIM,Thickness=1.5,Transparency=0.2},circle)
-    fovCircleGui=circle
-    return gui
-end
-
-local aimToggleActive = false
-local function updateAimButtonVisual()
-    if not aimTouchBtn then return end
-    if aimToggleActive then
-        aimTouchBtn.BackgroundColor3 = C_STOP
-        aimTouchBtn.BackgroundTransparency = 0.1
-        if aimBtnLabel then aimBtnLabel.Text = "停" end
-    else
-        aimTouchBtn.BackgroundColor3 = C_AIM
-        aimTouchBtn.BackgroundTransparency = 0.55
-        if aimBtnLabel then aimBtnLabel.Text = "瞄" end
-    end
-end
-
-local function ensureAimButton()
-    if aimButtonRoot and aimButtonRoot.Parent and aimTouchBtn then return aimButtonRoot end
-    local gui=make("ScreenGui",{Name="AIMBTN_"..randomName(),ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=200,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
-    attachGui(gui); aimButtonRoot=gui
-    local btn=make("Frame",{Name="AimButton",Size=UDim2.fromOffset(100,100),Position=UDim2.new(1,-130,0.65,0),BackgroundColor3=C_AIM,BackgroundTransparency=0.55,BorderSizePixel=0,Active=true,Visible=CONFIG.ShowAimButton},gui)
-    make("UICorner",{CornerRadius=UDim.new(1,0)},btn)
-    make("UIStroke",{Color=Color3.new(1,1,1),Thickness=2,Transparency=0.3},btn)
-    local label=make("TextLabel",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=22,TextColor3=Color3.new(1,1,1),Text="瞄",TextStrokeTransparency=0.3},btn)
-    aimBtnLabel=label; aimTouchBtn=btn
-    local touchStartPos=nil; local touchStartOrigin=nil; local touchMoved=false
-    btn.InputBegan:Connect(function(input)
-        if input.UserInputType==Enum.UserInputType.Touch or input.UserInputType==Enum.UserInputType.MouseButton1 then
-            touchStartPos = input.Position; touchStartOrigin = btn.Position; touchMoved = false
-            btn.BackgroundTransparency = math.min(btn.BackgroundTransparency, 0.3)
-        end
-    end)
-    btn.InputChanged:Connect(function(input)
-        if touchStartPos and (input.UserInputType==Enum.UserInputType.Touch or input.UserInputType==Enum.UserInputType.MouseMovement) then
-            local d = input.Position - touchStartPos
-            if d.Magnitude > 12 then
-                touchMoved = true
-                btn.Position = UDim2.new(touchStartOrigin.X.Scale,touchStartOrigin.X.Offset + d.X,touchStartOrigin.Y.Scale,touchStartOrigin.Y.Offset + d.Y)
-            end
-        end
-    end)
-    btn.InputEnded:Connect(function(input)
-        if input.UserInputType==Enum.UserInputType.Touch or input.UserInputType==Enum.UserInputType.MouseButton1 then
-            if not touchMoved then aimToggleActive = not aimToggleActive end
-            updateAimButtonVisual()
-            touchStartPos = nil; touchStartOrigin = nil; touchMoved = false
-        end
-    end)
-    return gui
-end
 
 local function getCharacters()
     local list={}
@@ -206,14 +132,25 @@ local function getCharacters()
     end
     return list
 end
+
 local function resolvePlayer(character): Player?
     local direct=Players:GetPlayerFromCharacter(character); if direct then return direct end
     local tag=character:FindFirstChild("NameTag")
     local label=tag and tag:FindFirstChild("PlayerName",true)
+    local nameToFind = ""
     if label and label:IsA("TextLabel") and label.Text~="" then
-        local p=Players:FindFirstChild(label.Text); if p then return p end
+        nameToFind = label.Text:gsub("<.->", ""):gsub("^%s*(.-)%s*$", "%1")
+        local p=Players:FindFirstChild(nameToFind); if p then return p end
     end
-    for _,p in ipairs(Players:GetPlayers()) do if p.Character==character then return p end end
+    for _,p in ipairs(Players:GetPlayers()) do 
+        if p.Character==character then return p end 
+        if p.Name == character.Name then return p end
+        if nameToFind ~= "" then
+            if string.find(p.Name:lower(), nameToFind:lower(), 1, true) or string.find(nameToFind:lower(), p.Name:lower(), 1, true) then
+                return p
+            end
+        end
+    end
     for _,child in ipairs(character:GetChildren()) do
         if child:IsA("ObjectValue") and child.Value and child.Value:IsA("Player") then return child.Value end
     end
@@ -222,47 +159,37 @@ local function resolvePlayer(character): Player?
     return Players:FindFirstChild(character.Name)
 end
 
--- 读 attribute 层级队伍信息（最高优先）
-local function readAttrTeam(character): any
-    local a = character:GetAttribute("Team")
-    if a ~= nil then return a end
-    local h = character:FindFirstChildOfClass("Humanoid")
-    if h then
-        local t = h:GetAttribute("Team")
-        if t ~= nil then return t end
-    end
-    return nil
-end
-
 local function readLocalTeam(): any
     local t=LocalPlayer.Team; if t~=nil then return t.Name end
     local a=LocalPlayer:GetAttribute("Team"); if a~=nil then return a end
     return nil
 end
 
--- v19 核心：优先 attribute，再 Player.Team
 local function classifyTarget(player, character, localTeam): string
-    -- 1. 优先角色自身的 Team attribute
-    local attrTeam = readAttrTeam(character)
-    if attrTeam == nil and player then
-        attrTeam = player:GetAttribute("Team")
+    if character == LocalPlayer.Character then return "self" end
+    local tag = character:FindFirstChild("NameTag")
+    local label = tag and tag:FindFirstChild("PlayerName", true)
+    -- 绿色名字强制判定队友
+    if label and label:IsA("TextLabel") then
+        local c = label.TextColor3
+        if c.G > 0.5 and c.R < 0.4 and c.B < 0.4 then
+            return "teammate"
+        end
     end
+    local attrTeam = character:GetAttribute("Team") or (player and player:GetAttribute("Team"))
     if attrTeam ~= nil then
         if attrTeam == "Spectator" then return "spectator" end
         if localTeam == nil then return "unknown" end
         return if attrTeam == localTeam then "teammate" else "enemy"
     end
-    -- 2. 再 Player.Team 对象
+    
     if player and player.Team ~= nil and LocalPlayer.Team ~= nil then
-        -- 注意：如果所有人在同一个 Team，会全部被误判为队友
-        -- 但这是游戏本身的问题，后面诊断按钮会告诉我们
         if player.Team == LocalPlayer.Team then return "teammate" end
         return "enemy"
     end
     return "unknown"
 end
 
--- v19：缓存优先
 local classCache = {}
 local CLASS_CACHE_TTL = 2.5
 local function classifyCached(player, character, localTeam): (string, boolean)
@@ -294,7 +221,7 @@ end)
 local function readName(character): string
     local tag=character:FindFirstChild("NameTag")
     local label=tag and tag:FindFirstChild("PlayerName",true)
-    if label and label:IsA("TextLabel") and label.Text~="" then return label.Text end
+    if label and label:IsA("TextLabel") and label.Text~="" then return label.Text:gsub("<.->", "") end
     local p=resolvePlayer(character)
     return p and p.Name or character.Name
 end
@@ -327,7 +254,6 @@ local function colorFor(player, character, team, isTeammate, cls): Color3
     return CONFIG.UnknownColor
 end
 
--- 视线检测（可选）
 local losParams = RaycastParams.new()
 losParams.FilterType = Enum.RaycastFilterType.Exclude
 losParams.IgnoreWater = true
@@ -361,7 +287,6 @@ local function hasLineOfSight(character, camera): boolean
     return visible
 end
 
--- 渲染后端
 local DrawingLib=rawget(Environment,"Drawing")
 if type(DrawingLib)~="table" then
     local ok,v=pcall(function() return Drawing end)
@@ -376,29 +301,19 @@ end
 local useDrawing=if CONFIG.Backend=="gui" then false else drawingUsable()
 local backendName=if useDrawing then "drawing" else "gui"
 local createSlot, destroyBackend
-local fovDrawingCircle=nil
 
 if useDrawing then
     local dn=DrawingLib.new; local made={}
     local function obj(class) local i=dn(class); table.insert(made,i); return i end
-    local okC,c=pcall(dn,"Circle")
-    if okC and c then
-        fovDrawingCircle=c
-        fovDrawingCircle.Thickness=1.5; fovDrawingCircle.NumSides=64; fovDrawingCircle.Filled=false
-        fovDrawingCircle.Color=C_AIM; fovDrawingCircle.Transparency=0.2; fovDrawingCircle.Visible=false
-        table.insert(made,fovDrawingCircle)
-    end
     createSlot=function()
         local box=obj("Square"); box.Thickness=CONFIG.BoxThickness; box.Filled=false; box.Visible=false
-        local lockBox=obj("Square"); lockBox.Thickness=2; lockBox.Filled=false; lockBox.Visible=false
         local nt=obj("Text"); nt.Center=true; nt.Outline=true; nt.OutlineColor=Color3.new(0,0,0); nt.Size=13; nt.Visible=false
         local dt=obj("Text"); dt.Center=true; dt.Outline=true; dt.OutlineColor=Color3.new(0,0,0); dt.Size=11; dt.Color=Color3.fromRGB(220,220,226); dt.Visible=false
         local hb=obj("Square"); hb.Filled=true; hb.Color=Color3.fromRGB(18,18,22); hb.Visible=false
         local hf=obj("Square"); hf.Filled=true; hf.Visible=false
         local s={}
-        function s.hide(_) box.Visible=false; lockBox.Visible=false; nt.Visible=false; dt.Visible=false; hb.Visible=false; hf.Visible=false end
+        function s.hide(_) box.Visible=false; nt.Visible=false; dt.Visible=false; hb.Visible=false; hf.Visible=false end
         function s.drawBox(_,x,y,w,h,c,t) box.Position=Vector2.new(x,y); box.Size=Vector2.new(w,h); box.Color=c; box.Thickness=t; box.Visible=true end
-        function s.drawLockBox(_,x,y,w,h,c,t) lockBox.Position=Vector2.new(x,y); lockBox.Size=Vector2.new(w,h); lockBox.Color=c; lockBox.Thickness=t; lockBox.Visible=true end
         function s.drawName(_,tx,x,y,c) nt.Text=tx; nt.Position=Vector2.new(x,y); nt.Color=c; nt.Visible=true end
         function s.drawDistance(_,tx,x,y,c) dt.Text=tx; dt.Position=Vector2.new(x,y); dt.Color=c; dt.Visible=true end
         function s.drawHealth(_,f,x,y,h)
@@ -416,8 +331,6 @@ else
         local gui=ensureGui()
         local box=mf(gui)
         local stroke=make("UIStroke",{ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Thickness=CONFIG.BoxThickness},box)
-        local lockBox=mf(gui)
-        local lockStroke=make("UIStroke",{ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Thickness=2},lockBox)
         local nh=mf(gui)
         local nl=make("TextLabel",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Font=Enum.Font.GothamBold,TextSize=13,TextStrokeTransparency=0.4,TextStrokeColor3=Color3.new(0,0,0),TextXAlignment=Enum.TextXAlignment.Center,Text=""},nh)
         local dh=mf(gui)
@@ -425,9 +338,8 @@ else
         local hb=mf(gui); hb.BackgroundTransparency=0; hb.BackgroundColor3=Color3.fromRGB(18,18,22)
         local hf=make("Frame",{BorderSizePixel=0,AnchorPoint=Vector2.new(0,1),Position=UDim2.fromScale(0,1),Size=UDim2.fromScale(1,1)},hb)
         local s={}
-        function s.hide(_) box.Visible=false; lockBox.Visible=false; nh.Visible=false; dh.Visible=false; hb.Visible=false end
+        function s.hide(_) box.Visible=false; nh.Visible=false; dh.Visible=false; hb.Visible=false end
         function s.drawBox(_,x,y,w,h,c,t) box.Position=UDim2.fromOffset(x,y); box.Size=UDim2.fromOffset(w,h); stroke.Color=c; stroke.Thickness=t; box.Visible=true end
-        function s.drawLockBox(_,x,y,w,h,c,t) lockBox.Position=UDim2.fromOffset(x,y); lockBox.Size=UDim2.fromOffset(w,h); lockStroke.Color=c; lockStroke.Thickness=t; lockBox.Visible=true end
         function s.drawName(_,tx,x,y,c) nh.Position=UDim2.fromOffset(x-100,y-9); nh.Size=UDim2.fromOffset(200,18); nh.Visible=true; nl.Text=tx; nl.TextColor3=c end
         function s.drawDistance(_,tx,x,y,c) dh.Position=UDim2.fromOffset(x-100,y-7); dh.Size=UDim2.fromOffset(200,14); dh.Visible=true; dl.Text=tx; dl.TextColor3=c end
         function s.drawHealth(_,f,x,y,h)
@@ -444,141 +356,34 @@ local state={
     running=true, errors=0, targets=0, ghosts=0, characters=0,
     skippedSelf=0, skippedTeam=0, skippedSpectator=0, skippedUnknown=0,
     outOfRange=0, offscreen=0, parked=0, cacheHit=0,
-    aimTotal=0, aimSkippedTeam=0, aimSkippedDead=0, aimSkippedOffscreen=0,
-    aimSource="无", silentLockedHead=nil, silentAimActive=false,
-    hookMode="none", hookInstalled=false, hookRedirects=0,
     lastError="", panelVisible=CONFIG.Panel,
 }
 local lastSeen={}
 local slots={}
 for _=1,CONFIG.Pool do table.insert(slots,createSlot()) end
 
--- Hook 探测
-local function probeExec(name)
-    local ok, v = pcall(function() return rawget(getgenv(), name) end)
-    if ok and type(v) == "function" then return v end
-    return nil
-end
-local HOOK_SUPPORT = {
-    hookfunction = probeExec("hookfunction") ~= nil,
-    hookmetamethod = probeExec("hookmetamethod") ~= nil,
-    getnamecallmethod = probeExec("getnamecallmethod") ~= nil,
-    restorefunction = probeExec("restorefunction") ~= nil,
-}
-local HOOK_AVAILABLE = HOOK_SUPPORT.hookfunction or (HOOK_SUPPORT.hookmetamethod and HOOK_SUPPORT.getnamecallmethod)
-
-local isScriptCaller
-do
-    local ok,v=pcall(function() return checkcaller end)
-    if ok and type(v)=="function" then isScriptCaller=v
-    else isScriptCaller=function() return false end end
-end
-local restoreHook=nil
-local function shouldRedirect(): boolean
-    if not CONFIG.Aimbot then return false end
-    if not (aimToggleActive or UserInputService:IsKeyDown(CONFIG.AimbotKey)) then return false end
-    local head = state.silentLockedHead
-    if not head or not head.Parent then return false end
-    return true
-end
-local function tryInstallHook()
-    if state.hookInstalled then return end
-    if not HOOK_AVAILABLE then state.hookMode = "不支持"; return end
-    local hf = probeExec("hookfunction")
-    local rf = probeExec("restorefunction")
-    if hf then
-        local ok,err = pcall(function()
-            local oldRaycast
-            oldRaycast = hf(Workspace.Raycast, function(self, origin, direction, params)
-                if self == Workspace and not isScriptCaller() and shouldRedirect() then
-                    local head = state.silentLockedHead
-                    if head and head.Parent then
-                        local delta = head.Position - origin
-                        if delta.Magnitude > 0.5 and direction:Dot(delta) > 0 then
-                            direction = delta.Unit * direction.Magnitude
-                            state.hookRedirects += 1
-                        end
-                    end
-                end
-                return oldRaycast(self, origin, direction, params)
-            end)
-            restoreHook = function()
-                if rf then pcall(rf, oldRaycast)
-                else pcall(function() Workspace.Raycast = oldRaycast end) end
-            end
-        end)
-        if ok then state.hookInstalled = true; state.hookMode = "hookfunction"; return end
-        warn("[silent] hookfunction 失败: "..tostring(err))
-    end
-    local hmm = probeExec("hookmetamethod")
-    local gnm = probeExec("getnamecallmethod")
-    if hmm and gnm then
-        local ok,err = pcall(function()
-            local oldNamecall
-            oldNamecall = hmm(game, "__namecall", function(self, ...)
-                local method = gnm()
-                if not isScriptCaller() and self == Workspace and method == "Raycast" and shouldRedirect() then
-                    local args = {...}
-                    local head = state.silentLockedHead
-                    if head and head.Parent and args[1] and args[2] then
-                        local delta = head.Position - args[1]
-                        if delta.Magnitude > 0.5 and args[2]:Dot(delta) > 0 then
-                            args[2] = delta.Unit * args[2].Magnitude
-                            state.hookRedirects += 1
-                            return oldNamecall(self, table.unpack(args))
-                        end
-                    end
-                end
-                return oldNamecall(self, ...)
-            end)
-            restoreHook = function()
-                if rf then pcall(rf, oldNamecall)
-                else pcall(function() getrawmetatable(game).__namecall = oldNamecall end) end
-            end
-        end)
-        if ok then state.hookInstalled = true; state.hookMode = "metamethod"; return end
-        warn("[silent] hookmetamethod 失败: "..tostring(err))
-    end
-    state.hookMode = "fail"
-end
-local function removeHook()
-    if not state.hookInstalled then return end
-    if restoreHook then pcall(restoreHook) end
-    restoreHook = nil; state.hookInstalled = false
-    state.hookMode = if HOOK_AVAILABLE then "none" else "不支持"
-end
-if CONFIG.Aimbot then task.spawn(tryInstallHook) end
-
--- 分类诊断
 local function dumpClassification()
     local localTeam = readLocalTeam()
     print("========== 分类诊断 ==========")
-    print("本地队伍 (attribute/Team名):", tostring(localTeam))
-    print("本地 Player.Team:", tostring(LocalPlayer.Team))
+    print("本地队伍:", tostring(localTeam), "| Player.Team:", tostring(LocalPlayer.Team))
     local counts = {enemy=0, teammate=0, spectator=0, unknown=0}
-    local list = getCharacters()
-    for _, ch in ipairs(list) do
+    for _, ch in ipairs(getCharacters()) do
         local p = resolvePlayer(ch)
         local cls = classifyTarget(p, ch, localTeam)
         counts[cls] = (counts[cls] or 0) + 1
-        local attrTeam = ch:GetAttribute("Team")
-        local hum = ch:FindFirstChildOfClass("Humanoid")
-        local humTeam = hum and hum:GetAttribute("Team")
-        local pTeam = p and p.Team
-        print(string.format("  %-25s | player=%-18s | cls=%-9s | attrT=%-8s | humT=%-8s | pTeam=%s",
-            ch.Name, p and p.Name or "nil", cls,
-            tostring(attrTeam), tostring(humTeam), tostring(pTeam)))
+        local tag = ch:FindFirstChild("NameTag")
+        local label = tag and tag:FindFirstChild("PlayerName", true)
+        local colorStr = label and label:IsA("TextLabel") and tostring(label.TextColor3) or "nil"
+        print(string.format("  %-25s | player=%-18s | cls=%-9s | 颜色=%s", ch.Name, p and p.Name or "nil", cls, colorStr))
     end
-    print(string.format("总计：敌人=%d 队友=%d 观战=%d 未知=%d",
-        counts.enemy or 0, counts.teammate or 0, counts.spectator or 0, counts.unknown or 0))
+    print(string.format("总计：敌人=%d 队友=%d 观战=%d 未知=%d", counts.enemy or 0, counts.teammate or 0, counts.spectator or 0, counts.unknown or 0))
     print("========== 诊断结束 ==========")
 end
 
--- 面板
 local panelConnections={}
 local statusLabel=nil; local miniStatusLabel=nil
 local panelFrame=nil; local miniFrame=nil
-local PANEL_WIDTH=290; local PANEL_HEIGHT=620; local ROW_HEIGHT=24
+local PANEL_WIDTH=290; local PANEL_HEIGHT=500; local ROW_HEIGHT=24
 
 local function buildPanel()
     local gui=ensureGui()
@@ -624,7 +429,6 @@ local function buildPanel()
         refresh()
         return refresh
     end
-    -- 诊断按钮
     local function actionButton(title, onClick)
         local b=make("TextButton",{LayoutOrder=no(),Size=UDim2.new(1,0,0,ROW_HEIGHT),BackgroundTransparency=1,Text="",AutoButtonColor=false,ZIndex=51},scroll)
         local lab=make("TextLabel",{Size=UDim2.new(1,0,1,0),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=C_AIM,TextXAlignment=Enum.TextXAlignment.Left,Text=title,ZIndex=51},b)
@@ -641,30 +445,6 @@ local function buildPanel()
 
     section("诊断",C_AIM)
     actionButton("⚠ 点此输出分类诊断（控制台）", dumpClassification)
-
-    section("静默自瞄",C_AIM)
-    for _,e in ipairs(AIMBOT_TOGGLE_ROWS) do
-        row(e.Label,function()
-            if e.Key=="Aimbot" and not HOOK_AVAILABLE then return "不支持" end
-            return if CONFIG[e.Key]==true then "开" else "关"
-        end,function() return CONFIG[e.Key]==true end,function()
-            CONFIG[e.Key]=not CONFIG[e.Key]
-            if e.Key=="ShowAimButton" and aimTouchBtn then aimTouchBtn.Visible=CONFIG.ShowAimButton end
-            if e.Key=="Aimbot" then
-                if CONFIG.Aimbot then
-                    if HOOK_AVAILABLE then task.spawn(tryInstallHook)
-                    else warn("[silent] hook 不支持") end
-                else removeHook() end
-            end
-            saveSettings()
-        end,true)
-    end
-    for _,e in ipairs(AIMBOT_NUMBER_ROWS) do
-        row(e.Label,function() return fmtNum(CONFIG[e.Key],e.Format)..e.Suffix end,function() return true end,function()
-            local v=CONFIG[e.Key]+e.Step; if v>e.Max+0.0001 then v=e.Min end
-            v=math.floor(v*100+0.5)/100; CONFIG[e.Key]=v; saveSettings()
-        end,true)
-    end
 
     section("范围",C_ACCENT)
     for _,e in ipairs(RANGE_ROWS) do
@@ -684,7 +464,7 @@ local function buildPanel()
         make("Frame",{Position=UDim2.fromOffset(x,ly+5),Size=UDim2.fromOffset(10,10),BackgroundColor3=e.Color,BorderSizePixel=0,ZIndex=51},lf)
         make("TextLabel",{Position=UDim2.fromOffset(x+16,ly),Size=UDim2.fromOffset(110,20),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text=e.Label,ZIndex=51},lf)
     end
-    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,130),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="【v19 修复】\n分类缓存 2.5s 内锁定。\n未知目标默认也显示（隐藏确认队友）。\n若框还闪：点「分类诊断」看控制台。\n若什么都不显示：诊断看是否全 teammate。",ZIndex=51},scroll)
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,130),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="【纯净版】无自瞄无 Hook。\n自带绿色名字队友过滤。",ZIndex=51},scroll)
     make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="RShift 开关 · RCtrl 面板",ZIndex=51},scroll)
 
     task.delay(1,function()
@@ -742,7 +522,6 @@ local function buildPanel()
     return frame
 end
 
--- 目标收集
 type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean, cls: string}
 
 local function collectTargets(camera)
@@ -750,6 +529,7 @@ local function collectTargets(camera)
     local localTeam=readLocalTeam()
     local candidates={}; local seenPlayers={}
     for _,ch in ipairs(getCharacters()) do
+        if ch == LocalPlayer.Character then continue end
         local p=resolvePlayer(ch)
         if p==LocalPlayer then state.skippedSelf+=1; continue end
         if p and seenPlayers[p] then continue end
@@ -757,9 +537,11 @@ local function collectTargets(camera)
         local head=ch:FindFirstChild("Head")
         if not (root and root:IsA("BasePart") and head and head:IsA("BasePart")) then continue end
         local dist=(root.Position-origin).Magnitude
-        local attrTeam = readAttrTeam(ch) or (p and p:GetAttribute("Team"))
+        
+        local attrTeam = ch:GetAttribute("Team") or (p and p:GetAttribute("Team"))
         local pTeam = p and p.Team and p.Team.Name
         local team = attrTeam or pTeam
+        
         if CONFIG.LastSeen and p and dist<50000 then
             lastSeen[p]={position=root.Position,time=os.clock(),team=team}
         end
@@ -787,7 +569,6 @@ local function collectTargets(camera)
     return candidates
 end
 
--- 绘制
 local function drawTarget(slot,camera,target)
     local hp=camera:WorldToViewportPoint(target.head.Position+Vector3.new(0,0.4,0))
     local fp=camera:WorldToViewportPoint(target.root.Position-Vector3.new(0,2.6,0))
@@ -796,16 +577,11 @@ local function drawTarget(slot,camera,target)
     if h<=6 then state.offscreen+=1; return false end
     local w=h*0.44; local cx=(hp.X+fp.X)*0.5
     local color=colorFor(target.player,target.character,target.team,target.isTeammate,target.cls)
-    local isLocked = (target.head == state.silentLockedHead)
-    if CONFIG.ShowBoxes then
-        if isLocked then slot:drawLockBox(cx-w*0.5-3, topY-3, w+6, h+6, C_AIM, 2) end
-        slot:drawBox(cx-w*0.5,topY,w,h,color,CONFIG.BoxThickness)
-    end
+    if CONFIG.ShowBoxes then slot:drawBox(cx-w*0.5,topY,w,h,color,CONFIG.BoxThickness) end
     if CONFIG.ShowNames then
         local l=readName(target.character)
         if target.isTeammate then l=l.."（队友）" end
-        if isLocked then l="★ "..l end
-        slot:drawName(l,cx,math.max(topY-12,8), if isLocked then C_AIM else color)
+        slot:drawName(l,cx,math.max(topY-12,8),color)
     end
     if CONFIG.ShowDistance then slot:drawDistance(string.format("%d 米",math.floor(target.distance*CONFIG.StudsPerMeter)),cx,topY+h+8,color) end
     if CONFIG.ShowHealth then
@@ -867,80 +643,6 @@ local function update()
     for i=used+1,#slots do slots[i]:hide() end
 end
 
--- 静默自瞄 tick
-local function getSilentAimTarget()
-    local camera=Workspace.CurrentCamera
-    if not camera then return nil end
-    local vp=camera.ViewportSize
-    local center=Vector2.new(vp.X/2,vp.Y/2)
-    local localTeam=readLocalTeam()
-    local localChar=LocalPlayer.Character
-    local bestHead=nil
-    local bestDist=CONFIG.AimbotFOV
-    state.aimTotal=0; state.aimSkippedTeam=0; state.aimSkippedDead=0; state.aimSkippedOffscreen=0
-    for _,ch in ipairs(getCharacters()) do
-        if ch==localChar then continue end
-        local p=resolvePlayer(ch)
-        if p==LocalPlayer then continue end
-        local cls = classifyCached(p, ch, localTeam)
-        if cls ~= "enemy" then
-            if cls=="teammate" then state.aimSkippedTeam+=1 end
-            continue
-        end
-        local head=ch:FindFirstChild("Head")
-        if not (head and head:IsA("BasePart")) then continue end
-        local humanoid=ch:FindFirstChildOfClass("Humanoid")
-        if humanoid and humanoid.Health<=0 then state.aimSkippedDead+=1; continue end
-        local sp,onScreen=camera:WorldToViewportPoint(head.Position)
-        if not onScreen or sp.Z<=0 then state.aimSkippedOffscreen+=1; continue end
-        local dist=(Vector2.new(sp.X,sp.Y)-center).Magnitude
-        if dist<=CONFIG.AimbotFOV then
-            state.aimTotal+=1
-            if dist<=bestDist then bestDist=dist; bestHead=head end
-        end
-    end
-    return bestHead
-end
-
-local silentTickName = randomName() .. "_silent"
-RunService:BindToRenderStep(silentTickName, Enum.RenderPriority.Camera.Value + 100, function(dt)
-    if not state.running then return end
-    local camera = Workspace.CurrentCamera
-    if not camera then return end
-    local showFov = CONFIG.Aimbot and CONFIG.ShowFOV
-    local vp = camera.ViewportSize
-    if fovDrawingCircle then
-        fovDrawingCircle.Visible = showFov
-        if showFov then
-            fovDrawingCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
-            fovDrawingCircle.Radius = CONFIG.AimbotFOV
-        end
-    end
-    if fovCircleGui then
-        if showFov then
-            ensureFovGui()
-            fovCircleGui.Visible = true
-            fovCircleGui.Size = UDim2.fromOffset(CONFIG.AimbotFOV * 2, CONFIG.AimbotFOV * 2)
-        else fovCircleGui.Visible = false end
-    end
-    if CONFIG.Aimbot then
-        local active = aimToggleActive or UserInputService:IsKeyDown(CONFIG.AimbotKey)
-        if active and state.hookInstalled then
-            state.silentLockedHead = getSilentAimTarget()
-            state.silentAimActive = state.silentLockedHead ~= nil
-            state.aimSource = if aimToggleActive then "按钮" else "Q键"
-        else
-            state.silentLockedHead = nil
-            state.silentAimActive = false
-            state.aimSource = if not state.hookInstalled then (if HOOK_AVAILABLE then "hook失效" else "不支持") else "待激活"
-        end
-    else
-        state.silentLockedHead = nil
-        state.silentAimActive = false
-        state.aimSource = "关"
-    end
-end)
-
 local function showSelfTest()
     if not CONFIG.SelfTest then return end
     local gui=ensureGui()
@@ -986,24 +688,15 @@ task.spawn(function()
         if state.skippedUnknown>0 then table.insert(parts,string.format("跳过未知 %d",state.skippedUnknown)) end
         if state.ghosts>0 then table.insert(parts,string.format("残影 %d",state.ghosts)) end
         if state.parked>0 then table.insert(parts,string.format("隐藏 %d",state.parked)) end
-        if CONFIG.Aimbot then
-            if state.silentAimActive then
-                table.insert(parts,string.format("★ 锁定[%s]",state.aimSource))
-            elseif not HOOK_AVAILABLE then
-                table.insert(parts,"自瞄不可用")
-            elseif state.hookInstalled then
-                table.insert(parts,string.format("[%s]目%d",state.aimSource,state.aimTotal))
-            end
-        end
         if state.errors>0 then table.insert(parts,string.format("错误 %d",state.errors)) end
         local text=table.concat(parts,"  ·  ")
         if statusLabel then
             statusLabel.Text=text
-            statusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.silentAimActive then C_AIM else C_MUTED
+            statusLabel.TextColor3=if state.errors>0 then C_ACCENT else C_MUTED
         end
         if miniStatusLabel then
             miniStatusLabel.Text=text
-            miniStatusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.silentAimActive then C_AIM else C_MUTED
+            miniStatusLabel.TextColor3=if state.errors>0 then C_ACCENT else C_MUTED
         end
         task.wait(1)
     end
@@ -1015,51 +708,36 @@ function api.Toggle() api.SetEnabled(not CONFIG.Enabled) end
 function api.SetConfig(k,v)
     if CONFIG[k]~=nil then
         CONFIG[k]=v; saveSettings()
-        if k=="Aimbot" then
-            if v and HOOK_AVAILABLE then task.spawn(tryInstallHook)
-            elseif not v then removeHook() end
-        end
     end
 end
 function api.GetConfig() return CONFIG end
 function api.DumpClassification() dumpClassification() end
 function api.GetStatus()
     return {
-        backend=backendName, hookSupport=HOOK_SUPPORT, hookAvailable=HOOK_AVAILABLE,
+        backend=backendName,
         characters=state.characters, targets=state.targets, ghosts=state.ghosts,
         parked=state.parked, cacheHit=state.cacheHit,
         skippedTeam=state.skippedTeam, skippedSpectator=state.skippedSpectator,
         skippedUnknown=state.skippedUnknown, skippedSelf=state.skippedSelf,
         enemyOnly=CONFIG.EnemyOnly, showUnknown=CONFIG.ShowUnknown,
-        silentAimActive=state.silentAimActive, hookInstalled=state.hookInstalled,
-        hookMode=state.hookMode, errors=state.errors, lastError=state.lastError,
+        errors=state.errors, lastError=state.lastError,
     }
 end
 function api.Destroy()
     state.running=false; Environment.KontraESP=nil
     pcall(function() RunService:UnbindFromRenderStep(renderName) end)
-    pcall(function() RunService:UnbindFromRenderStep(silentTickName) end)
     pcall(function() hotkeyConnection:Disconnect() end)
     for _,c in ipairs(panelConnections) do pcall(function() c:Disconnect() end) end
     panelConnections={}
     for _,s in ipairs(slots) do pcall(function() s:hide() end) end
     pcall(destroyBackend)
-    if fovDrawingCircle then pcall(function() fovDrawingCircle:Remove() end) end
-    removeHook()
     if uiRoot then pcall(function() uiRoot:Destroy() end); uiRoot=nil end
-    if fovRoot then pcall(function() fovRoot:Destroy() end); fovRoot=nil end
-    if aimButtonRoot then pcall(function() aimButtonRoot:Destroy() end); aimButtonRoot=nil end
     slots={}
 end
 
 Environment.KontraESP=api
 buildPanel()
-ensureAimButton()
 showSelfTest()
 
-print(string.format("[ESP] 就绪 后端=%s · %d 槽位",backendName,CONFIG.Pool))
-print(string.format("[ESP] Hook: hookfunction=%s hookmetamethod=%s → 自瞄%s",
-    HOOK_SUPPORT.hookfunction and "✓" or "✗",
-    HOOK_SUPPORT.hookmetamethod and "✓" or "✗",
-    HOOK_AVAILABLE and "可用" or "不可用"))
-print("[ESP] 若 ESP 还闪/消失，按 RCtrl 打开面板 → 点「分类诊断」→ 把控制台输出发我")
+print(string.format("[ESP] 纯透视版就绪 后端=%s · %d 槽位",backendName,CONFIG.Pool))
+print("[ESP] 过滤规则：绿色名字 / Team属性 / 未知照画")
