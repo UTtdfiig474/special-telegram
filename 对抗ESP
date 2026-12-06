@@ -1,16 +1,16 @@
 --!strict
 --[[
-    KONTRA ESP + 自瞄  (v11 · Delta 手机端专用)
+    KONTRA ESP + 自瞄  (v12 · 低暴露模式)
 
-    自瞄引擎：强制接管相机 (CameraType.Scriptable + CameraSubject=nil)
-    因为 Delta 手机端 mousemoverel 不可靠，本版全部走相机路径。
+    设计目标：尽可能降低客户端可观测信号。
+    保留风险：行为分析（转头速度、命中率、TTK）永远无法规避。
 
-    快捷键：
-      RShift      ESP 开关
-      RCtrl       面板开关
-      Q（按住）   自瞄激活
-      –           折叠成小悬浮窗
-      +           展开
+    相比 v11 的改动：
+      * CameraType 只在有目标时切一次，无目标立即恢复
+      * 不清空 CameraSubject（保留 Humanoid，无异常信号）
+      * 人类化转头：1800°/秒上限 + 接近减速 + 随机抖动
+      * 单 RenderStep 写，删除 Heartbeat 双保险
+      * 默认 FOV 100px / 平滑 0.6
 ]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
@@ -22,22 +22,18 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
--- ============================================================
--- 自瞄引擎标识
--- ============================================================
-local aimEngine = "强制相机"
+local aimEngine = "低暴露自瞄"
 
--- ============================================================
--- 配置
--- ============================================================
 local CONFIG = {
     Enabled=true, ToggleKey=Enum.KeyCode.RightShift, PanelKey=Enum.KeyCode.RightControl,
     Panel=true, Backend="auto",
     ShowBoxes=true, ShowNames=true, ShowHealth=true, ShowDistance=true, BoxThickness=1,
     TeamCheck=false, MaxDistance=2000,
     LastSeen=true, LastSeenDuration=6, SelfTest=true, Debug=false,
-    Aimbot=false, AimbotKey=Enum.KeyCode.Q, AimbotFOV=200, AimbotSmooth=0.3,
-    ShowFOV=true, AimbotInvertY=false,
+    Aimbot=false, AimbotKey=Enum.KeyCode.Q,
+    AimbotFOV=100,        -- 低暴露默认
+    AimbotSmooth=0.6,     -- 低暴露默认
+    ShowFOV=true,
     TeamColor=Color3.fromRGB(110,220,140), GhostColor=Color3.fromRGB(152,152,168),
     CustomColor=Color3.fromRGB(255,59,127), UnknownColor=Color3.fromRGB(200,200,210),
     Pool=10, StudsPerMeter=0.28,
@@ -59,8 +55,8 @@ local AIMBOT_TOGGLE_ROWS = {
     {Key="Aimbot",Label="自瞄（按住 Q）"},{Key="ShowFOV",Label="显示 FOV 圈"},
 }
 local AIMBOT_NUMBER_ROWS = {
-    {Key="AimbotFOV",Label="FOV 半径",Min=50,Max=500,Step=25,Suffix=" 像素",Format="%d"},
-    {Key="AimbotSmooth",Label="平滑度",Min=0,Max=0.9,Step=0.1,Suffix="",Format="%.1f"},
+    {Key="AimbotFOV",Label="FOV 半径",Min=50,Max=400,Step=25,Suffix=" 像素",Format="%d"},
+    {Key="AimbotSmooth",Label="平滑度",Min=0.2,Max=0.9,Step=0.1,Suffix="",Format="%.1f"},
 }
 local TEAM_COLORS = {T=Color3.fromRGB(255,176,74),CT=Color3.fromRGB(96,165,250),Spectator=Color3.fromRGB(150,150,160)}
 local SAVE_KEYS = {"Enabled","TeamCheck","MaxDistance","ShowBoxes","ShowNames","ShowHealth","ShowDistance","LastSeen","LastSeenDuration","BoxThickness","Aimbot","ShowFOV","AimbotFOV","AimbotSmooth"}
@@ -71,9 +67,6 @@ local C_MUTED=Color3.fromRGB(141,141,153)
 local C_ACCENT=Color3.fromRGB(255,59,127)
 local C_AIM=Color3.fromRGB(255,176,74)
 
--- ============================================================
--- 通用工具
--- ============================================================
 local function randomName()
     local a="abcdefghijklmnopqrstuvwxyz0123456789"; local t={}
     for _=1,12 do local i=math.random(1,#a); table.insert(t,string.sub(a,i,i)) end
@@ -109,9 +102,6 @@ local function loadSettings()
 end
 loadSettings()
 
--- ============================================================
--- GUI 挂载
--- ============================================================
 local uiRoot=nil; local fovRoot=nil; local fovCircleGui=nil
 local function attachGui(gui)
     local syn=rawget(Environment,"syn")
@@ -150,9 +140,6 @@ local function ensureFovGui()
     return gui
 end
 
--- ============================================================
--- 游戏数据读取
--- ============================================================
 local function getCharacters()
     local list={}
     local folder=Workspace:FindFirstChild("Characters")
@@ -245,9 +232,6 @@ local function colorFor(player, character, team, isTeammate): Color3
     return CONFIG.UnknownColor
 end
 
--- ============================================================
--- 渲染后端
--- ============================================================
 local DrawingLib=rawget(Environment,"Drawing")
 if type(DrawingLib)~="table" then
     local ok,v=pcall(function() return Drawing end)
@@ -327,23 +311,18 @@ else
     end
 end
 
--- ============================================================
--- 状态
--- ============================================================
 local state={
     running=true, errors=0, targets=0, ghosts=0, characters=0,
     skippedSelf=0, skippedTeam=0, outOfRange=0, offscreen=0, parked=0,
     unknownPlayer=0, aimTarget=0,
     aimTotal=0, aimSkippedTeam=0, aimSkippedDead=0, aimSkippedOffscreen=0,
     lastError="", panelVisible=CONFIG.Panel,
+    cameraLocked=false,
 }
 local lastSeen={}
 local slots={}
 for _=1,CONFIG.Pool do table.insert(slots,createSlot()) end
 
--- ============================================================
--- 面板
--- ============================================================
 local panelConnections={}
 local statusLabel=nil; local miniStatusLabel=nil
 local panelFrame=nil; local miniFrame=nil; local scrollFrame=nil
@@ -427,7 +406,7 @@ local function buildPanel()
         make("Frame",{Position=UDim2.fromOffset(x,ly+5),Size=UDim2.fromOffset(10,10),BackgroundColor3=e.Color,BorderSizePixel=0,ZIndex=51},lf)
         make("TextLabel",{Position=UDim2.fromOffset(x+16,ly),Size=UDim2.fromOffset(110,20),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text=e.Label,ZIndex=51},lf)
     end
-    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,66),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="自瞄引擎："..aimEngine.."\nDelta 手机端专用，不走鼠标模拟。\n只能锁"屏幕上能看见的"敌人。",ZIndex=51},scroll)
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,80),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="【低暴露模式】\nCameraType 只在有目标时切一次，无目标立即恢复。\n保留 CameraSubject=Humanoid（无异常信号）。\n人类化转头 1800°/秒 + 减速 + 抖动。\n⚠ 行为分析（命中率/TTK）无法规避。",ZIndex=51},scroll)
     make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="RShift 开关 · RCtrl 面板 · 按住 Q 自瞄",ZIndex=51},scroll)
 
     task.delay(1,function()
@@ -485,9 +464,6 @@ local function buildPanel()
     return frame
 end
 
--- ============================================================
--- 目标收集
--- ============================================================
 type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean}
 
 local function collectTargets(camera)
@@ -518,9 +494,6 @@ local function collectTargets(camera)
     return candidates
 end
 
--- ============================================================
--- ESP 绘制
--- ============================================================
 local function drawTarget(slot,camera,target)
     local hp=camera:WorldToViewportPoint(target.head.Position+Vector3.new(0,0.4,0))
     local fp=camera:WorldToViewportPoint(target.root.Position-Vector3.new(0,2.6,0))
@@ -593,13 +566,12 @@ local function update()
 end
 
 -- ============================================================
--- 自瞄 v11：强制接管相机
+-- 自瞄 v12：低暴露模式
 -- ============================================================
 local originalCameraType = nil
-local originalCameraSubject = nil
 local targetHoldTime = 0
 local lastTargetHead = nil
-local TARGET_HOLD_THRESHOLD = 0.08
+local TARGET_HOLD_THRESHOLD = 0.20  -- 目标持续 0.2 秒才锁定
 
 local function getAimbotTarget()
     local camera=Workspace.CurrentCamera
@@ -640,9 +612,9 @@ local function getAimbotTarget()
     return bestHead
 end
 
-local function getAimbotTargetWithHold(dt)
+local function getStableTarget(dt)
     local head = getAimbotTarget()
-    if head == lastTargetHead and head ~= nil then
+    if head ~= nil and head == lastTargetHead then
         targetHoldTime = targetHoldTime + dt
     else
         lastTargetHead = head
@@ -654,46 +626,38 @@ local function getAimbotTargetWithHold(dt)
     return nil
 end
 
-local function restoreCamera()
+local function releaseCamera()
     local camera = Workspace.CurrentCamera
     if not camera then return end
-    if originalCameraType ~= nil then
-        pcall(function()
-            camera.CameraType = originalCameraType
-            if originalCameraSubject ~= nil then
-                camera.CameraSubject = originalCameraSubject
-            end
-        end)
-        originalCameraType = nil
-        originalCameraSubject = nil
+    if state.cameraLocked and originalCameraType ~= nil then
+        pcall(function() camera.CameraType = originalCameraType end)
     end
+    state.cameraLocked = false
+    originalCameraType = nil
 end
 
-local function forceCamera(head, dt)
-    local camera = Workspace.CurrentCamera
-    if not camera or not head then return end
+-- 人类化转头：1800°/秒上限 + 接近减速 + 随机抖动
+local function humanizedAim(currentCFrame, targetPos, smooth, dt)
+    local desired = CFrame.lookAt(currentCFrame.Position, targetPos)
+    local dot = math.clamp(currentCFrame.LookVector:Dot(desired.LookVector), -1, 1)
+    local angleDeg = math.deg(math.acos(dot))
 
-    -- 强制 Scriptable 并清空 CameraSubject，尝试断开局控制
-    if camera.CameraType ~= Enum.CameraType.Scriptable then
-        if originalCameraType == nil then originalCameraType = camera.CameraType end
-        if originalCameraSubject == nil then originalCameraSubject = camera.CameraSubject end
-        pcall(function()
-            camera.CameraSubject = nil
-            camera.CameraType = Enum.CameraType.Scriptable
-        end)
-    else
-        -- 即使已是 Scriptable，也持续尝试清空 subject
-        if camera.CameraSubject ~= nil then
-            pcall(function() camera.CameraSubject = nil end)
-        end
-    end
+    if angleDeg < 0.1 then return currentCFrame end
 
-    local current = camera.CFrame
-    local desired = CFrame.lookAt(current.Position, head.Position)
-    local smooth = math.clamp(CONFIG.AimbotSmooth, 0, 0.9)
-    local speed = (1 - smooth) * 30 + 2
-    local alpha = math.clamp(1 - math.exp(-speed * dt), 0, 1)
-    pcall(function() camera.CFrame = current:Lerp(desired, alpha) end)
+    -- 速度上限：smooth 越大越慢；1800°/s 是人类快速转头极限
+    local maxDegPerSec = 1800 * (1 - smooth)
+    local maxStepDeg = maxDegPerSec * dt
+
+    -- 接近目标时减速（模拟人类微调），保留最小步长避免卡死
+    local decelFactor = math.min(1, angleDeg / 15)
+    local stepDeg = maxStepDeg * decelFactor
+
+    -- 微小随机抖动（±0.05°），避免完美直线轨迹
+    stepDeg = stepDeg + (math.random() - 0.5) * 0.1
+    stepDeg = math.clamp(stepDeg, 0.01, angleDeg)
+
+    local t = stepDeg / math.max(angleDeg, 0.001)
+    return currentCFrame:Lerp(desired, t)
 end
 
 local aimbotRenderName = randomName() .. "_aim"
@@ -703,7 +667,7 @@ RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value +
     local camera = Workspace.CurrentCamera
     if not camera then return end
 
-    -- FOV 圈
+    -- FOV 圈显示
     local showFov = CONFIG.Aimbot and CONFIG.ShowFOV
     local vp = camera.ViewportSize
     if fovDrawingCircle then
@@ -728,29 +692,29 @@ RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value +
         state.aimTarget = 0
         targetHoldTime = 0
         lastTargetHead = nil
-        restoreCamera()
+        releaseCamera()
         return
     end
 
-    local head = getAimbotTargetWithHold(dt)
+    local head = getStableTarget(dt)
     if not head then
         state.aimTarget = 0
-        -- 保持 CameraType 已切换状态，只恢复移动逻辑
+        -- 无稳定目标：释放相机，让玩家自由转视角
+        releaseCamera()
         return
     end
     state.aimTarget = 1
 
-    forceCamera(head, dt)
-end)
-
--- 双保险：Heartbeat 里也抢一帧
-local aimbotHeartbeatConn = RunService.Heartbeat:Connect(function(dt)
-    if not state.running then return end
-    if not CONFIG.Aimbot then return end
-    if not UserInputService:IsKeyDown(CONFIG.AimbotKey) then return end
-    if state.aimTarget > 0 and lastTargetHead then
-        forceCamera(lastTargetHead, dt)
+    -- 首次锁定：记录原 CameraType，切 Scriptable 一次
+    if not state.cameraLocked then
+        if originalCameraType == nil then originalCameraType = camera.CameraType end
+        pcall(function() camera.CameraType = Enum.CameraType.Scriptable end)
+        state.cameraLocked = true
     end
+
+    -- 只写 CFrame，不动 CameraSubject
+    local newCFrame = humanizedAim(camera.CFrame, head.Position, CONFIG.AimbotSmooth, dt)
+    pcall(function() camera.CFrame = newCFrame end)
 end)
 
 -- ============================================================
@@ -823,9 +787,10 @@ task.spawn(function()
             miniStatusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.aimTarget>0 then C_AIM else C_MUTED
         end
         if CONFIG.Debug then
-            print(string.format("[ESP] %s(%s): 角色=%d 绘制=%d 残影=%d 隐藏=%d 未知=%d 锁定=%d 目=%d 队=%d 屏=%d err=%d",
-                backendName,aimEngine,state.characters,state.targets,state.ghosts,state.parked,state.unknownPlayer,
-                state.aimTarget,state.aimTotal,state.aimSkippedTeam,state.aimSkippedOffscreen,state.errors))
+            print(string.format("[ESP] %s(%s): 绘制=%d 锁定=%d 目=%d 队=%d 屏=%d 相机=%s err=%d",
+                backendName,aimEngine,state.targets,state.aimTarget,
+                state.aimTotal,state.aimSkippedTeam,state.aimSkippedOffscreen,
+                tostring(Workspace.CurrentCamera and Workspace.CurrentCamera.CameraType),state.errors))
         end
         task.wait(1)
     end
@@ -847,6 +812,7 @@ function api.GetStatus()
         aimTarget=state.aimTarget,
         aimTotal=state.aimTotal, aimSkippedTeam=state.aimSkippedTeam,
         aimSkippedDead=state.aimSkippedDead, aimSkippedOffscreen=state.aimSkippedOffscreen,
+        cameraLocked=state.cameraLocked,
         cameraType=tostring((Workspace.CurrentCamera and Workspace.CurrentCamera.CameraType) or "nil"),
         cameraSubject=tostring((Workspace.CurrentCamera and Workspace.CurrentCamera.CameraSubject) or "nil"),
         errors=state.errors, lastError=state.lastError,
@@ -856,14 +822,13 @@ function api.Destroy()
     state.running=false; Environment.KontraESP=nil
     pcall(function() RunService:UnbindFromRenderStep(renderName) end)
     pcall(function() RunService:UnbindFromRenderStep(aimbotRenderName) end)
-    pcall(function() if aimbotHeartbeatConn then aimbotHeartbeatConn:Disconnect() end end)
     pcall(function() hotkeyConnection:Disconnect() end)
     for _,c in ipairs(panelConnections) do pcall(function() c:Disconnect() end) end
     panelConnections={}
     for _,s in ipairs(slots) do pcall(function() s:hide() end) end
     pcall(destroyBackend)
     if fovDrawingCircle then pcall(function() fovDrawingCircle:Remove() end) end
-    restoreCamera()
+    releaseCamera()
     if uiRoot then pcall(function() uiRoot:Destroy() end); uiRoot=nil end
     if fovRoot then pcall(function() fovRoot:Destroy() end); fovRoot=nil end
     slots={}
@@ -873,6 +838,5 @@ Environment.KontraESP=api
 buildPanel()
 showSelfTest()
 
-print(string.format("[ESP] 就绪 引擎=%s · 后端=%s · %d 槽位 · RShift 开关 · RCtrl 面板 · 按住 Q 自瞄",
-    aimEngine, backendName, CONFIG.Pool))
-print("[ESP] Delta 手机端模式：强制 CameraType.Scriptable + CameraSubject=nil，RenderStep+Heartbeat 双保险")
+print(string.format("[ESP] 就绪 引擎=%s · 后端=%s · %d 槽位",aimEngine,backendName,CONFIG.Pool))
+print("[ESP] 低暴露模式：CameraType 仅锁定期间切 Scriptable，无目标立即恢复；不动 CameraSubject")
