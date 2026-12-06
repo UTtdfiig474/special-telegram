@@ -1,26 +1,8 @@
 --!strict
---[[
-    KONTRA ESP + 自瞄  (v8 · UIListLayout + 自动画布)
-
-    v8 修复：
-      * 滚动框改用 UIListLayout + AutomaticCanvasSize，100% 能拉到底
-      * 手机端触摸拖动支持（主面板、小悬浮窗）
-      * 自动画布失效时 1 秒后自动切手动兜底
-      * FOV 圈两种后端都能画
-      * 面板高度自适应低分辨率屏幕
-
-    快捷键：
-      RShift      ESP 开关
-      RCtrl       面板开关
-      Q（按住）   自瞄激活
-      –           折叠成小悬浮窗
-      +           展开
-]]
+--[[ KONTRA ESP + 自瞄 (v9 · 自瞄真正生效版) ]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
-if Environment.KontraESP then
-    pcall(function() Environment.KontraESP.Destroy() end)
-end
+if Environment.KontraESP then pcall(function() Environment.KontraESP.Destroy() end) end
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -28,1474 +10,764 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
--- ============================================================
--- 配置
--- ============================================================
 local CONFIG = {
-    Enabled = true,
-    ToggleKey = Enum.KeyCode.RightShift,
-    PanelKey = Enum.KeyCode.RightControl,
-    Panel = true,
-    Backend = "auto",
-    ShowBoxes = true,
-    ShowNames = true,
-    ShowHealth = true,
-    ShowDistance = true,
-    BoxThickness = 1,
-    TeamCheck = false,
-    MaxDistance = 2000,
-    LastSeen = true,
-    LastSeenDuration = 6,
-    SelfTest = true,
-    Debug = false,
-    Aimbot = false,
-    AimbotKey = Enum.KeyCode.Q,
-    AimbotFOV = 150,
-    AimbotSmooth = 0.5,
-    ShowFOV = true,
-    TeamColor = Color3.fromRGB(110, 220, 140),
-    GhostColor = Color3.fromRGB(152, 152, 168),
-    CustomColor = Color3.fromRGB(255, 59, 127),
-    UnknownColor = Color3.fromRGB(200, 200, 210),
-    Pool = 10,
-    StudsPerMeter = 0.28,
-    RenderPriority = Enum.RenderPriority.Camera.Value + 1,
-    SettingsFile = "kontra_esp_settings.txt",
+    Enabled=true, ToggleKey=Enum.KeyCode.RightShift, PanelKey=Enum.KeyCode.RightControl,
+    Panel=true, Backend="auto",
+    ShowBoxes=true, ShowNames=true, ShowHealth=true, ShowDistance=true, BoxThickness=1,
+    TeamCheck=false, MaxDistance=2000,
+    LastSeen=true, LastSeenDuration=6, SelfTest=true, Debug=false,
+    Aimbot=false, AimbotKey=Enum.KeyCode.Q, AimbotFOV=150, AimbotSmooth=0.5, ShowFOV=true,
+    TeamColor=Color3.fromRGB(110,220,140), GhostColor=Color3.fromRGB(152,152,168),
+    CustomColor=Color3.fromRGB(255,59,127), UnknownColor=Color3.fromRGB(200,200,210),
+    Pool=10, StudsPerMeter=0.28,
+    RenderPriority=Enum.RenderPriority.Camera.Value+1,
+    SettingsFile="kontra_esp_settings.txt",
 }
 
 local TOGGLE_ROWS = {
-    { Key = "Enabled", Label = "ESP 总开关" },
-    { Key = "ShowBoxes", Label = "人物方框" },
-    { Key = "ShowNames", Label = "玩家名字" },
-    { Key = "ShowHealth", Label = "血量条" },
-    { Key = "ShowDistance", Label = "距离显示" },
-    { Key = "LastSeen", Label = "残影标记" },
-    { Key = "TeamCheck", Label = "隐藏队友" },
+    {Key="Enabled",Label="ESP 总开关"},{Key="ShowBoxes",Label="人物方框"},
+    {Key="ShowNames",Label="玩家名字"},{Key="ShowHealth",Label="血量条"},
+    {Key="ShowDistance",Label="距离显示"},{Key="LastSeen",Label="残影标记"},
+    {Key="TeamCheck",Label="隐藏队友"},
 }
-
 local RANGE_ROWS = {
-    { Key = "MaxDistance", Label = "探测半径", Min = 100, Max = 5000, Step = 100, Suffix = " 格", Format = "%d" },
-    { Key = "LastSeenDuration", Label = "残影时长", Min = 1, Max = 30, Step = 1, Suffix = " 秒", Format = "%d" },
+    {Key="MaxDistance",Label="探测半径",Min=100,Max=5000,Step=100,Suffix=" 格",Format="%d"},
+    {Key="LastSeenDuration",Label="残影时长",Min=1,Max=30,Step=1,Suffix=" 秒",Format="%d"},
 }
-
 local AIMBOT_TOGGLE_ROWS = {
-    { Key = "Aimbot", Label = "自瞄（按住 Q）" },
-    { Key = "ShowFOV", Label = "显示 FOV 圈" },
+    {Key="Aimbot",Label="自瞄（按住 Q）"},{Key="ShowFOV",Label="显示 FOV 圈"},
 }
-
 local AIMBOT_NUMBER_ROWS = {
-    { Key = "AimbotFOV", Label = "FOV 半径", Min = 50, Max = 400, Step = 25, Suffix = " 像素", Format = "%d" },
-    { Key = "AimbotSmooth", Label = "平滑度", Min = 0, Max = 0.9, Step = 0.1, Suffix = "", Format = "%.1f" },
+    {Key="AimbotFOV",Label="FOV 半径",Min=50,Max=400,Step=25,Suffix=" 像素",Format="%d"},
+    {Key="AimbotSmooth",Label="平滑度",Min=0,Max=0.9,Step=0.1,Suffix="",Format="%.1f"},
 }
+local TEAM_COLORS = {T=Color3.fromRGB(255,176,74),CT=Color3.fromRGB(96,165,250),Spectator=Color3.fromRGB(150,150,160)}
+local SAVE_KEYS = {"Enabled","TeamCheck","MaxDistance","ShowBoxes","ShowNames","ShowHealth","ShowDistance","LastSeen","LastSeenDuration","BoxThickness","Aimbot","ShowFOV","AimbotFOV","AimbotSmooth"}
+local C_BACKGROUND=Color3.fromRGB(16,16,20)
+local C_STROKE=Color3.fromRGB(58,58,70)
+local C_TEXT=Color3.fromRGB(230,230,236)
+local C_MUTED=Color3.fromRGB(141,141,153)
+local C_ACCENT=Color3.fromRGB(255,59,127)
+local C_AIM=Color3.fromRGB(255,176,74)
 
-local TEAM_COLORS = {
-    T = Color3.fromRGB(255, 176, 74),
-    CT = Color3.fromRGB(96, 165, 250),
-    Spectator = Color3.fromRGB(150, 150, 160),
-}
-
-local SAVE_KEYS = {
-    "Enabled","TeamCheck","MaxDistance","ShowBoxes","ShowNames",
-    "ShowHealth","ShowDistance","LastSeen","LastSeenDuration","BoxThickness",
-    "Aimbot","ShowFOV","AimbotFOV","AimbotSmooth",
-}
-
-local C_BACKGROUND = Color3.fromRGB(16, 16, 20)
-local C_STROKE = Color3.fromRGB(58, 58, 70)
-local C_TEXT = Color3.fromRGB(230, 230, 236)
-local C_MUTED = Color3.fromRGB(141, 141, 153)
-local C_ACCENT = Color3.fromRGB(255, 59, 127)
-local C_AIM = Color3.fromRGB(255, 176, 74)
-
--- ============================================================
--- 通用工具
--- ============================================================
-local function randomName(): string
-    local a = "abcdefghijklmnopqrstuvwxyz0123456789"
-    local t = {}
-    for _ = 1, 12 do
-        local i = math.random(1, #a)
-        table.insert(t, string.sub(a, i, i))
-    end
+local function randomName()
+    local a="abcdefghijklmnopqrstuvwxyz0123456789"; local t={}
+    for _=1,12 do local i=math.random(1,#a); table.insert(t,string.sub(a,i,i)) end
     return table.concat(t)
 end
-
-local function make(class, props, parent)
-    local inst = Instance.new(class)
-    for k, v in pairs(props) do inst[k] = v end
-    if parent then inst.Parent = parent end
-    return inst
+local function make(class,props,parent)
+    local i=Instance.new(class); for k,v in pairs(props) do i[k]=v end
+    if parent then i.Parent=parent end; return i
 end
+local function fmtNum(v,f) if f then return string.format(f,v) end return tostring(math.floor(v)) end
 
-local function fmtNum(v, format)
-    if format then return string.format(format, v) end
-    return tostring(math.floor(v))
-end
-
--- ============================================================
--- 配置读写
--- ============================================================
 local function saveSettings()
-    if type(writefile) ~= "function" then return end
-    local lines = {}
-    for _, key in ipairs(SAVE_KEYS) do
-        local v = CONFIG[key]
-        local k = type(v)
-        if k == "boolean" or k == "number" then
-            table.insert(lines, key .. "=" .. tostring(v))
-        end
+    if type(writefile)~="function" then return end
+    local lines={}
+    for _,k in ipairs(SAVE_KEYS) do
+        local v=CONFIG[k]; local t=type(v)
+        if t=="boolean" or t=="number" then table.insert(lines,k.."="..tostring(v)) end
     end
-    pcall(writefile, CONFIG.SettingsFile, table.concat(lines, "\n"))
+    pcall(writefile,CONFIG.SettingsFile,table.concat(lines,"\n"))
 end
-
 local function loadSettings()
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
-    local ok, data = pcall(function()
-        if isfile(CONFIG.SettingsFile) then return readfile(CONFIG.SettingsFile) end
-    end)
-    if not ok or type(data) ~= "string" then return end
-    for line in string.gmatch(data, "[^\n]+") do
-        local key, raw = string.match(line, "^(%w+)=(.-)%s*$")
-        if key and CONFIG[key] ~= nil then
-            if raw == "true" then CONFIG[key] = true
-            elseif raw == "false" then CONFIG[key] = false
-            else
-                local n = tonumber(raw)
-                if n then CONFIG[key] = n end
-            end
+    if type(isfile)~="function" or type(readfile)~="function" then return end
+    local ok,data=pcall(function() if isfile(CONFIG.SettingsFile) then return readfile(CONFIG.SettingsFile) end end)
+    if not ok or type(data)~="string" then return end
+    for line in string.gmatch(data,"[^\n]+") do
+        local k,raw=string.match(line,"^(%w+)=(.-)%s*$")
+        if k and CONFIG[k]~=nil then
+            if raw=="true" then CONFIG[k]=true
+            elseif raw=="false" then CONFIG[k]=false
+            else local n=tonumber(raw); if n then CONFIG[k]=n end end
         end
     end
 end
 loadSettings()
 
--- ============================================================
--- GUI 挂载
--- ============================================================
-local uiRoot = nil
-local fovRoot = nil
-local fovCircleGui = nil
-
+local uiRoot=nil; local fovRoot=nil; local fovCircleGui=nil
 local function attachGui(gui)
-    local syn = rawget(Environment, "syn")
-    if type(syn) == "table" and type(syn.protect_gui) == "function" then
-        if pcall(syn.protect_gui, gui) and gui.Parent ~= nil then return true end
+    local syn=rawget(Environment,"syn")
+    if type(syn)=="table" and type(syn.protect_gui)=="function" then
+        if pcall(syn.protect_gui,gui) and gui.Parent~=nil then return true end
     end
-    local protect = rawget(Environment, "protect_gui")
-    if type(protect) == "function" then
-        if pcall(protect, gui) and gui.Parent ~= nil then return true end
+    local protect=rawget(Environment,"protect_gui")
+    if type(protect)=="function" then
+        if pcall(protect,gui) and gui.Parent~=nil then return true end
     end
-    local okH, hidden = pcall(function() return gethui() end)
-    if okH and typeof(hidden) == "Instance" then
-        pcall(function() gui.Parent = hidden end)
-        if gui.Parent ~= nil then return true end
+    local okH,hidden=pcall(function() return gethui() end)
+    if okH and typeof(hidden)=="Instance" then
+        pcall(function() gui.Parent=hidden end)
+        if gui.Parent~=nil then return true end
     end
-    local okC, core = pcall(function() return game:GetService("CoreGui") end)
+    local okC,core=pcall(function() return game:GetService("CoreGui") end)
     if okC and core then
-        pcall(function() gui.Parent = core end)
-        if gui.Parent ~= nil then return true end
+        pcall(function() gui.Parent=core end)
+        if gui.Parent~=nil then return true end
     end
     return false
 end
-
 local function ensureGui()
-    if uiRoot then
-        if uiRoot.Parent == nil then attachGui(uiRoot) end
-        return uiRoot
-    end
-    local gui = make("ScreenGui", {
-        Name = randomName(),
-        ResetOnSpawn = false,
-        IgnoreGuiInset = false,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    })
-    attachGui(gui)
-    uiRoot = gui
-    return gui
+    if uiRoot then if uiRoot.Parent==nil then attachGui(uiRoot) end return uiRoot end
+    local gui=make("ScreenGui",{Name=randomName(),ResetOnSpawn=false,IgnoreGuiInset=false,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+    attachGui(gui); uiRoot=gui; return gui
 end
-
 local function ensureFovGui()
-    if fovRoot then
-        if fovRoot.Parent == nil then attachGui(fovRoot) end
-        return fovRoot
-    end
-    local gui = make("ScreenGui", {
-        Name = "FOVCircle_" .. randomName(),
-        ResetOnSpawn = false,
-        IgnoreGuiInset = true,
-        DisplayOrder = 100,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    })
-    attachGui(gui)
-    fovRoot = gui
-
-    local circle = make("Frame", {
-        Name = "Circle",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(CONFIG.AimbotFOV * 2, CONFIG.AimbotFOV * 2),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Visible = false,
-    }, gui)
-    make("UICorner", { CornerRadius = UDim.new(1, 0) }, circle)
-    make("UIStroke", {
-        Color = C_AIM,
-        Thickness = 1.5,
-        Transparency = 0.2,
-    }, circle)
-    fovCircleGui = circle
+    if fovRoot then if fovRoot.Parent==nil then attachGui(fovRoot) end return fovRoot end
+    local gui=make("ScreenGui",{Name="FOV_"..randomName(),ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=100,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+    attachGui(gui); fovRoot=gui
+    local circle=make("Frame",{AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),Size=UDim2.fromOffset(CONFIG.AimbotFOV*2,CONFIG.AimbotFOV*2),BackgroundTransparency=1,BorderSizePixel=0,Visible=false},gui)
+    make("UICorner",{CornerRadius=UDim.new(1,0)},circle)
+    make("UIStroke",{Color=C_AIM,Thickness=1.5,Transparency=0.2},circle)
+    fovCircleGui=circle
     return gui
 end
 
--- ============================================================
--- 游戏数据读取
--- ============================================================
 local function getCharacters()
-    local list = {}
-    local folder = Workspace:FindFirstChild("Characters")
+    local list={}
+    local folder=Workspace:FindFirstChild("Characters")
     if folder then
-        for _, c in ipairs(folder:GetChildren()) do
-            if c:IsA("Model") and c:FindFirstChild("HumanoidRootPart") then
-                table.insert(list, c)
-            end
+        for _,c in ipairs(folder:GetChildren()) do
+            if c:IsA("Model") and c:FindFirstChild("HumanoidRootPart") then table.insert(list,c) end
         end
         return list
     end
-    for _, p in ipairs(Players:GetPlayers()) do
-        local c = p.Character
-        if c and c:FindFirstChild("HumanoidRootPart") then
-            table.insert(list, c)
-        end
+    for _,p in ipairs(Players:GetPlayers()) do
+        local c=p.Character
+        if c and c:FindFirstChild("HumanoidRootPart") then table.insert(list,c) end
     end
     return list
 end
-
 local function resolvePlayer(character): Player?
-    local direct = Players:GetPlayerFromCharacter(character)
+    local direct=Players:GetPlayerFromCharacter(character)
     if direct then return direct end
-    local tag = character:FindFirstChild("NameTag")
-    local label = tag and tag:FindFirstChild("PlayerName", true)
-    if label and label:IsA("TextLabel") and label.Text ~= "" then
-        local p = Players:FindFirstChild(label.Text)
-        if p then return p end
+    local tag=character:FindFirstChild("NameTag")
+    local label=tag and tag:FindFirstChild("PlayerName",true)
+    if label and label:IsA("TextLabel") and label.Text~="" then
+        local p=Players:FindFirstChild(label.Text); if p then return p end
     end
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p.Character == character then return p end
+    for _,p in ipairs(Players:GetPlayers()) do if p.Character==character then return p end end
+    for _,child in ipairs(character:GetChildren()) do
+        if child:IsA("ObjectValue") and child.Value and child.Value:IsA("Player") then return child.Value end
     end
-    for _, child in ipairs(character:GetChildren()) do
-        if child:IsA("ObjectValue") and child.Value and child.Value:IsA("Player") then
-            return child.Value
-        end
-    end
-    local attr = character:GetAttribute("Player")
-    if typeof(attr) == "Instance" and attr:IsA("Player") then return attr end
+    local attr=character:GetAttribute("Player")
+    if typeof(attr)=="Instance" and attr:IsA("Player") then return attr end
     return Players:FindFirstChild(character.Name)
 end
-
 local function readTeam(player, character): any
     if player then
-        local teamObj = player.Team
-        if teamObj ~= nil then return teamObj.Name end
-        local attr = player:GetAttribute("Team")
-        if attr ~= nil then return attr end
+        local teamObj=player.Team; if teamObj~=nil then return teamObj.Name end
+        local a=player:GetAttribute("Team"); if a~=nil then return a end
     end
     if character then
-        local attr = character:GetAttribute("Team")
-        if attr ~= nil then return attr end
-        local h = character:FindFirstChildOfClass("Humanoid")
-        if h then
-            local t = h:GetAttribute("Team")
-            if t ~= nil then return t end
-        end
+        local a=character:GetAttribute("Team"); if a~=nil then return a end
+        local h=character:FindFirstChildOfClass("Humanoid")
+        if h then local t=h:GetAttribute("Team"); if t~=nil then return t end end
     end
     return nil
 end
-
 local function readLocalTeam(): any
-    local teamObj = LocalPlayer.Team
-    if teamObj ~= nil then return teamObj.Name end
-    local attr = LocalPlayer:GetAttribute("Team")
-    if attr ~= nil then return attr end
+    local t=LocalPlayer.Team; if t~=nil then return t.Name end
+    local a=LocalPlayer:GetAttribute("Team"); if a~=nil then return a end
     return nil
 end
-
 local function isSameTeam(player, localTeam): boolean
-    if player == nil then return false end
-    if player.Team ~= nil and LocalPlayer.Team ~= nil then
-        if player.Team == LocalPlayer.Team then return true end
+    if player==nil then return false end
+    if player.Team~=nil and LocalPlayer.Team~=nil then
+        if player.Team==LocalPlayer.Team then return true end
     end
-    if localTeam == nil then return false end
-    local t = readTeam(player, nil)
-    return t ~= nil and t == localTeam and t ~= "Spectator"
+    if localTeam==nil then return false end
+    local t=readTeam(player,nil)
+    return t~=nil and t==localTeam and t~="Spectator"
 end
-
 local function readName(character): string
-    local tag = character:FindFirstChild("NameTag")
-    local label = tag and tag:FindFirstChild("PlayerName", true)
-    if label and label:IsA("TextLabel") and label.Text ~= "" then
-        return label.Text
-    end
-    local p = resolvePlayer(character)
+    local tag=character:FindFirstChild("NameTag")
+    local label=tag and tag:FindFirstChild("PlayerName",true)
+    if label and label:IsA("TextLabel") and label.Text~="" then return label.Text end
+    local p=resolvePlayer(character)
     return p and p.Name or character.Name
 end
-
 local function readHealth(character): number
-    local tag = character:FindFirstChild("NameTag")
+    local tag=character:FindFirstChild("NameTag")
     if tag then
-        local label = tag:FindFirstChild("Health", true)
+        local label=tag:FindFirstChild("Health",true)
         if label and label:IsA("TextLabel") then
-            local d = string.match(label.Text, "%d+")
-            if d then
-                local v = tonumber(d)
-                if v then return v end
-            end
+            local d=string.match(label.Text,"%d+")
+            if d then local v=tonumber(d); if v then return v end end
         end
     end
-    local h = character:FindFirstChildOfClass("Humanoid")
+    local h=character:FindFirstChildOfClass("Humanoid")
     if h then return h.Health end
     return 100
 end
-
 local function readMaxHealth(character, player): number
     if player then
-        local v = player:GetAttribute("MaxHealth")
-        if typeof(v) == "number" and v > 0 then return v end
+        local v=player:GetAttribute("MaxHealth")
+        if typeof(v)=="number" and v>0 then return v end
     end
-    local h = character:FindFirstChildOfClass("Humanoid")
-    if h and h.MaxHealth > 0 then return h.MaxHealth end
+    local h=character:FindFirstChildOfClass("Humanoid")
+    if h and h.MaxHealth>0 then return h.MaxHealth end
     return 100
 end
-
 local function colorFor(player, character, team, isTeammate): Color3
     if isTeammate then return CONFIG.TeamColor end
     if player and player.Team then return player.Team.TeamColor.Color end
-    if team ~= nil then return TEAM_COLORS[team] or CONFIG.CustomColor end
+    if team~=nil then return TEAM_COLORS[team] or CONFIG.CustomColor end
     return CONFIG.UnknownColor
 end
 
--- ============================================================
--- 渲染后端
--- ============================================================
-local DrawingLib = rawget(Environment, "Drawing")
-if type(DrawingLib) ~= "table" then
-    local ok, v = pcall(function() return Drawing end)
-    if ok and type(v) == "table" then DrawingLib = v end
+local DrawingLib=rawget(Environment,"Drawing")
+if type(DrawingLib)~="table" then
+    local ok,v=pcall(function() return Drawing end)
+    if ok and type(v)=="table" then DrawingLib=v end
 end
-
 local function drawingUsable()
-    if type(DrawingLib) ~= "table" or type(DrawingLib.new) ~= "function" then
-        return false
-    end
-    local ok, probe = pcall(DrawingLib.new, "Square")
-    if not ok or probe == nil then return false end
-    pcall(function() probe:Remove() end)
-    return true
+    if type(DrawingLib)~="table" or type(DrawingLib.new)~="function" then return false end
+    local ok,p=pcall(DrawingLib.new,"Square")
+    if not ok or p==nil then return false end
+    pcall(function() p:Remove() end); return true
 end
-
-local useDrawing = if CONFIG.Backend == "gui" then false else drawingUsable()
-local backendName = if useDrawing then "drawing" else "gui"
+local useDrawing=if CONFIG.Backend=="gui" then false else drawingUsable()
+local backendName=if useDrawing then "drawing" else "gui"
 local createSlot, destroyBackend
-local fovDrawingCircle = nil
+local fovDrawingCircle=nil
 
 if useDrawing then
-    local drawingNew = DrawingLib.new
-    local madeObjects = {}
-    local function object(class)
-        local inst = drawingNew(class)
-        table.insert(madeObjects, inst)
-        return inst
-    end
-
-    local okC, c = pcall(drawingNew, "Circle")
+    local dn=DrawingLib.new; local made={}
+    local function obj(class) local i=dn(class); table.insert(made,i); return i end
+    local okC,c=pcall(dn,"Circle")
     if okC and c then
-        fovDrawingCircle = c
-        fovDrawingCircle.Thickness = 1.5
-        fovDrawingCircle.NumSides = 64
-        fovDrawingCircle.Filled = false
-        fovDrawingCircle.Color = C_AIM
-        fovDrawingCircle.Transparency = 0.2
-        fovDrawingCircle.Visible = false
-        table.insert(madeObjects, fovDrawingCircle)
+        fovDrawingCircle=c
+        fovDrawingCircle.Thickness=1.5
+        fovDrawingCircle.NumSides=64
+        fovDrawingCircle.Filled=false
+        fovDrawingCircle.Color=C_AIM
+        fovDrawingCircle.Transparency=0.2
+        fovDrawingCircle.Visible=false
+        table.insert(made,fovDrawingCircle)
     end
-
-    createSlot = function()
-        local box = object("Square")
-        box.Thickness = CONFIG.BoxThickness
-        box.Filled = false
-        box.Visible = false
-        local nameText = object("Text")
-        nameText.Center = true
-        nameText.Outline = true
-        nameText.OutlineColor = Color3.new(0, 0, 0)
-        nameText.Size = 13
-        nameText.Visible = false
-        local distText = object("Text")
-        distText.Center = true
-        distText.Outline = true
-        distText.OutlineColor = Color3.new(0, 0, 0)
-        distText.Size = 11
-        distText.Color = Color3.fromRGB(220, 220, 226)
-        distText.Visible = false
-        local hBack = object("Square")
-        hBack.Filled = true
-        hBack.Color = Color3.fromRGB(18, 18, 22)
-        hBack.Visible = false
-        local hFill = object("Square")
-        hFill.Filled = true
-        hFill.Visible = false
-        local slot = {}
-        function slot.hide(_)
-            box.Visible = false
-            nameText.Visible = false
-            distText.Visible = false
-            hBack.Visible = false
-            hFill.Visible = false
+    createSlot=function()
+        local box=obj("Square"); box.Thickness=CONFIG.BoxThickness; box.Filled=false; box.Visible=false
+        local nt=obj("Text"); nt.Center=true; nt.Outline=true; nt.OutlineColor=Color3.new(0,0,0); nt.Size=13; nt.Visible=false
+        local dt=obj("Text"); dt.Center=true; dt.Outline=true; dt.OutlineColor=Color3.new(0,0,0); dt.Size=11; dt.Color=Color3.fromRGB(220,220,226); dt.Visible=false
+        local hb=obj("Square"); hb.Filled=true; hb.Color=Color3.fromRGB(18,18,22); hb.Visible=false
+        local hf=obj("Square"); hf.Filled=true; hf.Visible=false
+        local s={}
+        function s.hide(_) box.Visible=false; nt.Visible=false; dt.Visible=false; hb.Visible=false; hf.Visible=false end
+        function s.drawBox(_,x,y,w,h,c,t) box.Position=Vector2.new(x,y); box.Size=Vector2.new(w,h); box.Color=c; box.Thickness=t; box.Visible=true end
+        function s.drawName(_,tx,x,y,c) nt.Text=tx; nt.Position=Vector2.new(x,y); nt.Color=c; nt.Visible=true end
+        function s.drawDistance(_,tx,x,y,c) dt.Text=tx; dt.Position=Vector2.new(x,y); dt.Color=c; dt.Visible=true end
+        function s.drawHealth(_,f,x,y,h)
+            hb.Position=Vector2.new(x,y); hb.Size=Vector2.new(3,h); hb.Visible=true
+            local cl=math.clamp(f,0,1); local fh=math.max(h*cl,1)
+            hf.Position=Vector2.new(x,y+h-fh); hf.Size=Vector2.new(3,fh)
+            hf.Color=Color3.fromRGB(70,220,110):Lerp(Color3.fromRGB(235,70,70),1-cl); hf.Visible=true
         end
-        function slot.drawBox(_, x, y, w, h, color, thickness)
-            box.Position = Vector2.new(x, y)
-            box.Size = Vector2.new(w, h)
-            box.Color = color
-            box.Thickness = thickness
-            box.Visible = true
-        end
-        function slot.drawName(_, text, x, y, color)
-            nameText.Text = text
-            nameText.Position = Vector2.new(x, y)
-            nameText.Color = color
-            nameText.Visible = true
-        end
-        function slot.drawDistance(_, text, x, y, color)
-            distText.Text = text
-            distText.Position = Vector2.new(x, y)
-            distText.Color = color
-            distText.Visible = true
-        end
-        function slot.drawHealth(_, frac, x, y, h)
-            hBack.Position = Vector2.new(x, y)
-            hBack.Size = Vector2.new(3, h)
-            hBack.Visible = true
-            local c = math.clamp(frac, 0, 1)
-            local fh = math.max(h * c, 1)
-            hFill.Position = Vector2.new(x, y + h - fh)
-            hFill.Size = Vector2.new(3, fh)
-            hFill.Color = Color3.fromRGB(70, 220, 110):Lerp(Color3.fromRGB(235, 70, 70), 1 - c)
-            hFill.Visible = true
-        end
-        return slot
+        return s
     end
-
-    destroyBackend = function()
-        for _, entry in ipairs(madeObjects) do
-            pcall(function() entry:Remove() end)
-        end
-        madeObjects = {}
-    end
+    destroyBackend=function() for _,e in ipairs(made) do pcall(function() e:Remove() end) end; made={} end
 else
-    local function makeFrame(parent)
-        return make("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, parent)
+    local function mf(p) return make("Frame",{BackgroundTransparency=1,BorderSizePixel=0,Visible=false},p) end
+    createSlot=function()
+        local gui=ensureGui()
+        local box=mf(gui)
+        local stroke=make("UIStroke",{ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Thickness=CONFIG.BoxThickness},box)
+        local nh=mf(gui)
+        local nl=make("TextLabel",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Font=Enum.Font.GothamBold,TextSize=13,TextStrokeTransparency=0.4,TextStrokeColor3=Color3.new(0,0,0),TextXAlignment=Enum.TextXAlignment.Center,Text=""},nh)
+        local dh=mf(gui)
+        local dl=make("TextLabel",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=Color3.fromRGB(220,220,226),TextStrokeTransparency=0.4,TextStrokeColor3=Color3.new(0,0,0),TextXAlignment=Enum.TextXAlignment.Center,Text=""},dh)
+        local hb=mf(gui); hb.BackgroundTransparency=0; hb.BackgroundColor3=Color3.fromRGB(18,18,22)
+        local hf=make("Frame",{BorderSizePixel=0,AnchorPoint=Vector2.new(0,1),Position=UDim2.fromScale(0,1),Size=UDim2.fromScale(1,1)},hb)
+        local s={}
+        function s.hide(_) box.Visible=false; nh.Visible=false; dh.Visible=false; hb.Visible=false end
+        function s.drawBox(_,x,y,w,h,c,t) box.Position=UDim2.fromOffset(x,y); box.Size=UDim2.fromOffset(w,h); stroke.Color=c; stroke.Thickness=t; box.Visible=true end
+        function s.drawName(_,tx,x,y,c) nh.Position=UDim2.fromOffset(x-100,y-9); nh.Size=UDim2.fromOffset(200,18); nh.Visible=true; nl.Text=tx; nl.TextColor3=c end
+        function s.drawDistance(_,tx,x,y,c) dh.Position=UDim2.fromOffset(x-100,y-7); dh.Size=UDim2.fromOffset(200,14); dh.Visible=true; dl.Text=tx; dl.TextColor3=c end
+        function s.drawHealth(_,f,x,y,h)
+            hb.Position=UDim2.fromOffset(x,y); hb.Size=UDim2.fromOffset(3,h); hb.Visible=true
+            local cl=math.clamp(f,0,1); hf.Size=UDim2.fromScale(1,math.max(cl,0.01))
+            hf.BackgroundColor3=Color3.fromRGB(70,220,110):Lerp(Color3.fromRGB(235,70,70),1-cl)
+        end
+        return s
     end
-
-    createSlot = function()
-        local gui = ensureGui()
-        local box = makeFrame(gui)
-        local stroke = make("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = CONFIG.BoxThickness }, box)
-        local nameHolder = makeFrame(gui)
-        local nameLabel = make("TextLabel", {
-            BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
-            Font = Enum.Font.GothamBold, TextSize = 13,
-            TextStrokeTransparency = 0.4, TextStrokeColor3 = Color3.new(0, 0, 0),
-            TextXAlignment = Enum.TextXAlignment.Center, Text = "",
-        }, nameHolder)
-        local distHolder = makeFrame(gui)
-        local distLabel = make("TextLabel", {
-            BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
-            Font = Enum.Font.GothamMedium, TextSize = 11,
-            TextColor3 = Color3.fromRGB(220, 220, 226),
-            TextStrokeTransparency = 0.4, TextStrokeColor3 = Color3.new(0, 0, 0),
-            TextXAlignment = Enum.TextXAlignment.Center, Text = "",
-        }, distHolder)
-        local hBack = makeFrame(gui)
-        hBack.BackgroundTransparency = 0
-        hBack.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-        local hFill = make("Frame", {
-            BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
-            Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 1),
-        }, hBack)
-        local slot = {}
-        function slot.hide(_)
-            box.Visible = false
-            nameHolder.Visible = false
-            distHolder.Visible = false
-            hBack.Visible = false
-        end
-        function slot.drawBox(_, x, y, w, h, color, thickness)
-            box.Position = UDim2.fromOffset(x, y)
-            box.Size = UDim2.fromOffset(w, h)
-            stroke.Color = color
-            stroke.Thickness = thickness
-            box.Visible = true
-        end
-        function slot.drawName(_, text, x, y, color)
-            nameHolder.Position = UDim2.fromOffset(x - 100, y - 9)
-            nameHolder.Size = UDim2.fromOffset(200, 18)
-            nameHolder.Visible = true
-            nameLabel.Text = text
-            nameLabel.TextColor3 = color
-        end
-        function slot.drawDistance(_, text, x, y, color)
-            distHolder.Position = UDim2.fromOffset(x - 100, y - 7)
-            distHolder.Size = UDim2.fromOffset(200, 14)
-            distHolder.Visible = true
-            distLabel.Text = text
-            distLabel.TextColor3 = color
-        end
-        function slot.drawHealth(_, frac, x, y, h)
-            hBack.Position = UDim2.fromOffset(x, y)
-            hBack.Size = UDim2.fromOffset(3, h)
-            hBack.Visible = true
-            local c = math.clamp(frac, 0, 1)
-            hFill.Size = UDim2.fromScale(1, math.max(c, 0.01))
-            hFill.BackgroundColor3 = Color3.fromRGB(70, 220, 110):Lerp(Color3.fromRGB(235, 70, 70), 1 - c)
-        end
-        return slot
-    end
-
-    destroyBackend = function()
-        if uiRoot then
-            pcall(function() uiRoot:Destroy() end)
-            uiRoot = nil
-        end
+    destroyBackend=function()
+        if uiRoot then pcall(function() uiRoot:Destroy() end); uiRoot=nil end
     end
 end
 
--- ============================================================
--- 状态
--- ============================================================
-local state = {
-    running = true, errors = 0,
-    targets = 0, ghosts = 0, characters = 0,
-    skippedSelf = 0, skippedTeam = 0,
-    outOfRange = 0, offscreen = 0, parked = 0,
-    unknownPlayer = 0, aimTarget = 0,
-    lastError = "", panelVisible = CONFIG.Panel,
+local state={
+    running=true, errors=0, targets=0, ghosts=0, characters=0,
+    skippedSelf=0, skippedTeam=0, outOfRange=0, offscreen=0, parked=0,
+    unknownPlayer=0, aimTarget=0,
+    aimTotal=0, aimSkippedTeam=0, aimSkippedDead=0, aimSkippedOffscreen=0,
+    lastError="", panelVisible=CONFIG.Panel,
 }
-
-local lastSeen = {}
-local slots = {}
-for _ = 1, CONFIG.Pool do
-    table.insert(slots, createSlot())
-end
+local lastSeen={}
+local slots={}
+for _=1,CONFIG.Pool do table.insert(slots,createSlot()) end
 
 -- ============================================================
--- 面板（UIListLayout + AutomaticCanvasSize）
+-- 面板 (UIListLayout + AutomaticCanvasSize)
 -- ============================================================
-local panelConnections = {}
-local statusLabel = nil
-local miniStatusLabel = nil
-local panelFrame = nil
-local miniFrame = nil
-local scrollFrame = nil
-local PANEL_WIDTH = 290
-local PANEL_HEIGHT = 500
-local ROW_HEIGHT = 24
+local panelConnections={}
+local statusLabel=nil; local miniStatusLabel=nil
+local panelFrame=nil; local miniFrame=nil; local scrollFrame=nil
+local PANEL_WIDTH=290; local PANEL_HEIGHT=500; local ROW_HEIGHT=24
 
 local function buildPanel()
-    local gui = ensureGui()
+    local gui=ensureGui()
+    local vpY=(Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize.Y) or 800
+    local ph=math.min(PANEL_HEIGHT,vpY-80)
 
-    local vpHeight = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize.Y) or 800
-    local panelHeight = math.min(PANEL_HEIGHT, vpHeight - 80)
+    local frame=make("Frame",{Name=randomName(),Position=UDim2.fromOffset(24,140),Size=UDim2.fromOffset(PANEL_WIDTH,ph),BackgroundColor3=C_BACKGROUND,BackgroundTransparency=0.06,BorderSizePixel=0,ClipsDescendants=true,ZIndex=50,Visible=CONFIG.Panel},gui)
+    make("UICorner",{CornerRadius=UDim.new(0,8)},frame)
+    make("UIStroke",{Color=C_STROKE},frame)
+    panelFrame=frame
 
-    local frame = make("Frame", {
-        Name = randomName(),
-        Position = UDim2.fromOffset(24, 140),
-        Size = UDim2.fromOffset(PANEL_WIDTH, panelHeight),
-        BackgroundColor3 = C_BACKGROUND,
-        BackgroundTransparency = 0.06,
-        BorderSizePixel = 0,
-        ClipsDescendants = true,   -- 防子元素溢出到面板外
-        ZIndex = 50,
-        Visible = CONFIG.Panel,
-    }, gui)
-    make("UICorner", { CornerRadius = UDim.new(0, 8) }, frame)
-    make("UIStroke", { Color = C_STROKE }, frame)
-    panelFrame = frame
+    local header=make("Frame",{Size=UDim2.new(1,0,0,32),BackgroundTransparency=1,ZIndex=51},frame)
+    make("TextLabel",{Position=UDim2.fromOffset(14,0),Size=UDim2.new(1,-90,1,0),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=13,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text="KONTRA ESP",ZIndex=51},header)
+    local minimize=make("TextButton",{AnchorPoint=Vector2.new(1,0.5),Position=UDim2.new(1,-38,0.5,0),Size=UDim2.fromOffset(26,26),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=18,TextColor3=C_MUTED,Text="\u{2013}",AutoButtonColor=false,ZIndex=51},header)
+    minimize.MouseEnter:Connect(function() minimize.TextColor3=C_TEXT end)
+    minimize.MouseLeave:Connect(function() minimize.TextColor3=C_MUTED end)
+    minimize.MouseButton1Click:Connect(function() frame.Visible=false; if miniFrame then miniFrame.Visible=true end end)
+    local close=make("TextButton",{AnchorPoint=Vector2.new(1,0.5),Position=UDim2.new(1,-10,0.5,0),Size=UDim2.fromOffset(26,26),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=18,TextColor3=C_MUTED,Text="\u{00d7}",AutoButtonColor=false,ZIndex=51},header)
+    close.MouseEnter:Connect(function() close.TextColor3=C_TEXT end)
+    close.MouseLeave:Connect(function() close.TextColor3=C_MUTED end)
+    close.MouseButton1Click:Connect(function() state.panelVisible=false; frame.Visible=false; if miniFrame then miniFrame.Visible=false end end)
 
-    -- 标题栏
-    local header = make("Frame", {
-        Size = UDim2.new(1, 0, 0, 32),
-        BackgroundTransparency = 1,
-        ZIndex = 51,
-    }, frame)
-    make("TextLabel", {
-        Position = UDim2.fromOffset(14, 0),
-        Size = UDim2.new(1, -90, 1, 0),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 13,
-        TextColor3 = C_TEXT,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "KONTRA ESP",
-        ZIndex = 51,
-    }, header)
+    local status=make("TextLabel",{Position=UDim2.fromOffset(14,34),Size=UDim2.new(1,-28,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=11,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="启动中…",ZIndex=51},frame)
+    statusLabel=status
 
-    local minimize = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -38, 0.5, 0),
-        Size = UDim2.fromOffset(26, 26),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 18,
-        TextColor3 = C_MUTED,
-        Text = "\u{2013}",
-        AutoButtonColor = false,
-        ZIndex = 51,
-    }, header)
-    minimize.MouseEnter:Connect(function() minimize.TextColor3 = C_TEXT end)
-    minimize.MouseLeave:Connect(function() minimize.TextColor3 = C_MUTED end)
-    minimize.MouseButton1Click:Connect(function()
-        frame.Visible = false
-        if miniFrame then miniFrame.Visible = true end
-    end)
+    local scroll=make("ScrollingFrame",{Position=UDim2.fromOffset(0,56),Size=UDim2.new(1,0,1,-56),BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=6,ScrollBarImageColor3=C_TEXT,ScrollBarImageTransparency=0.25,ScrollingDirection=Enum.ScrollingDirection.Y,ElasticBehavior=Enum.ElasticBehavior.Never,ScrollingEnabled=true,Active=true,AutomaticCanvasSize=Enum.AutomaticSize.Y,CanvasSize=UDim2.fromOffset(0,0),VerticalScrollBarInset=Enum.ScrollBarInset.ScrollBar,ZIndex=51},frame)
+    scrollFrame=scroll
 
-    local close = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -10, 0.5, 0),
-        Size = UDim2.fromOffset(26, 26),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 18,
-        TextColor3 = C_MUTED,
-        Text = "\u{00d7}",
-        AutoButtonColor = false,
-        ZIndex = 51,
-    }, header)
-    close.MouseEnter:Connect(function() close.TextColor3 = C_TEXT end)
-    close.MouseLeave:Connect(function() close.TextColor3 = C_MUTED end)
-    close.MouseButton1Click:Connect(function()
-        state.panelVisible = false
-        frame.Visible = false
-        if miniFrame then miniFrame.Visible = false end
-    end)
+    local listLayout=make("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,0),FillDirection=Enum.FillDirection.Vertical,HorizontalAlignment=Enum.HorizontalAlignment.Left},scroll)
+    make("UIPadding",{PaddingLeft=UDim.new(0,12),PaddingRight=UDim.new(0,12),PaddingTop=UDim.new(0,4),PaddingBottom=UDim.new(0,8)},scroll)
 
-    local status = make("TextLabel", {
-        Position = UDim2.fromOffset(14, 34),
-        Size = UDim2.new(1, -28, 0, 18),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.Code,
-        TextSize = 11,
-        TextColor3 = C_MUTED,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "启动中…",
-        ZIndex = 51,
-    }, frame)
-    statusLabel = status
-
-    -- ★ 滚动框：UIListLayout + AutomaticCanvasSize
-    local scroll = make("ScrollingFrame", {
-        Position = UDim2.fromOffset(0, 56),
-        Size = UDim2.new(1, 0, 1, -56),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ScrollBarThickness = 6,
-        ScrollBarImageColor3 = C_TEXT,
-        ScrollBarImageTransparency = 0.25,
-        ScrollingDirection = Enum.ScrollingDirection.Y,
-        ElasticBehavior = Enum.ElasticBehavior.Never,
-        ScrollingEnabled = true,
-        Active = true,
-        AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        CanvasSize = UDim2.fromOffset(0, 0),
-        VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
-        ZIndex = 51,
-    }, frame)
-    scrollFrame = scroll
-
-    -- 布局控制：UIListLayout 自动垂直排列
-    local listLayout = make("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 0),
-        FillDirection = Enum.FillDirection.Vertical,
-        HorizontalAlignment = Enum.HorizontalAlignment.Left,
-    }, scroll)
-
-    -- 内容左右内缩
-    make("UIPadding", {
-        PaddingLeft = UDim.new(0, 12),
-        PaddingRight = UDim.new(0, 12),
-        PaddingTop = UDim.new(0, 4),
-        PaddingBottom = UDim.new(0, 8),
-    }, scroll)
-
-    local order = 0
-    local function nextOrder()
-        order += 1
-        return order
+    local order=0
+    local function no() order+=1; return order end
+    local function section(text,color)
+        make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=10,TextColor3=color or C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text=text,ZIndex=51},scroll)
     end
-
-    local function section(text, color)
-        make("TextLabel", {
-            LayoutOrder = nextOrder(),
-            Size = UDim2.new(1, 0, 0, 18),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.GothamBold,
-            TextSize = 10,
-            TextColor3 = color or C_MUTED,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            Text = text,
-            ZIndex = 51,
-        }, scroll)
-    end
-
-    local function row(title, getValue, isOn, onClick, highlight)
-        local button = make("TextButton", {
-            LayoutOrder = nextOrder(),
-            Size = UDim2.new(1, 0, 0, ROW_HEIGHT),
-            BackgroundTransparency = 1,
-            Text = "",
-            AutoButtonColor = false,
-            ZIndex = 51,
-        }, scroll)
-        local label = make("TextLabel", {
-            Position = UDim2.fromOffset(0, 0),
-            Size = UDim2.new(1, -80, 1, 0),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 12,
-            TextColor3 = C_TEXT,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            Text = title,
-            ZIndex = 51,
-        }, button)
-        local value = make("TextLabel", {
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.fromScale(1, 0),
-            Size = UDim2.fromOffset(80, ROW_HEIGHT),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.GothamBold,
-            TextSize = 12,
-            TextXAlignment = Enum.TextXAlignment.Right,
-            Text = getValue(),
-            ZIndex = 51,
-        }, button)
-        local function refresh()
-            value.Text = getValue()
-            local on = isOn()
-            value.TextColor3 = if on then C_ACCENT else C_MUTED
-            label.TextColor3 = if on then (highlight and C_AIM or C_TEXT) else C_MUTED
-        end
-        button.MouseEnter:Connect(function() label.TextColor3 = C_ACCENT end)
-        button.MouseLeave:Connect(function()
-            label.TextColor3 = if isOn() then (highlight and C_AIM or C_TEXT) else C_MUTED
-        end)
-        button.MouseButton1Click:Connect(function()
-            onClick()
-            refresh()
-        end)
+    local function row(title,getValue,isOn,onClick,highlight)
+        local b=make("TextButton",{LayoutOrder=no(),Size=UDim2.new(1,0,0,ROW_HEIGHT),BackgroundTransparency=1,Text="",AutoButtonColor=false,ZIndex=51},scroll)
+        local lab=make("TextLabel",{Size=UDim2.new(1,-80,1,0),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text=title,ZIndex=51},b)
+        local val=make("TextLabel",{AnchorPoint=Vector2.new(1,0),Position=UDim2.fromScale(1,0),Size=UDim2.fromOffset(80,ROW_HEIGHT),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=12,TextXAlignment=Enum.TextXAlignment.Right,Text=getValue(),ZIndex=51},b)
+        local function refresh() val.Text=getValue(); local on=isOn(); val.TextColor3=if on then C_ACCENT else C_MUTED; lab.TextColor3=if on then (highlight and C_AIM or C_TEXT) else C_MUTED end
+        b.MouseEnter:Connect(function() lab.TextColor3=C_ACCENT end)
+        b.MouseLeave:Connect(function() lab.TextColor3=if isOn() then (highlight and C_AIM or C_TEXT) else C_MUTED end)
+        b.MouseButton1Click:Connect(function() onClick(); refresh() end)
         refresh()
         return refresh
     end
 
-    -- 基础
-    section("基础", C_ACCENT)
-    for _, entry in ipairs(TOGGLE_ROWS) do
-        row(
-            entry.Label,
-            function() return if CONFIG[entry.Key] == true then "开" else "关" end,
-            function() return CONFIG[entry.Key] == true end,
-            function()
-                CONFIG[entry.Key] = not CONFIG[entry.Key]
-                if not CONFIG.Enabled then
-                    for _, s in ipairs(slots) do s:hide() end
-                end
-                saveSettings()
-            end
-        )
+    section("基础",C_ACCENT)
+    for _,e in ipairs(TOGGLE_ROWS) do
+        row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function() CONFIG[e.Key]=not CONFIG[e.Key]; if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end end; saveSettings() end)
     end
-
-    -- 自瞄
-    section("自瞄  (按住 Q 激活)", C_AIM)
-    for _, entry in ipairs(AIMBOT_TOGGLE_ROWS) do
-        row(
-            entry.Label,
-            function() return if CONFIG[entry.Key] == true then "开" else "关" end,
-            function() return CONFIG[entry.Key] == true end,
-            function()
-                CONFIG[entry.Key] = not CONFIG[entry.Key]
-                saveSettings()
-            end,
-            true
-        )
+    section("自瞄  (按住 Q 激活)",C_AIM)
+    for _,e in ipairs(AIMBOT_TOGGLE_ROWS) do
+        row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function() CONFIG[e.Key]=not CONFIG[e.Key]; saveSettings() end,true)
     end
-    for _, entry in ipairs(AIMBOT_NUMBER_ROWS) do
-        row(
-            entry.Label,
-            function() return fmtNum(CONFIG[entry.Key], entry.Format) .. entry.Suffix end,
-            function() return true end,
-            function()
-                local v = CONFIG[entry.Key] + entry.Step
-                if v > entry.Max + 0.0001 then v = entry.Min end
-                v = math.floor(v * 100 + 0.5) / 100
-                CONFIG[entry.Key] = v
-                saveSettings()
-            end,
-            true
-        )
+    for _,e in ipairs(AIMBOT_NUMBER_ROWS) do
+        row(e.Label,function() return fmtNum(CONFIG[e.Key],e.Format)..e.Suffix end,function() return true end,function()
+            local v=CONFIG[e.Key]+e.Step; if v>e.Max+0.0001 then v=e.Min end
+            v=math.floor(v*100+0.5)/100; CONFIG[e.Key]=v; saveSettings()
+        end,true)
     end
-
-    -- 范围
-    section("范围", C_ACCENT)
-    for _, entry in ipairs(RANGE_ROWS) do
-        row(
-            entry.Label,
-            function() return fmtNum(CONFIG[entry.Key], entry.Format) .. entry.Suffix end,
-            function() return true end,
-            function()
-                local v = CONFIG[entry.Key] + entry.Step
-                if v > entry.Max + 0.0001 then v = entry.Min end
-                v = math.floor(v * 100 + 0.5) / 100
-                CONFIG[entry.Key] = v
-                saveSettings()
-            end
-        )
+    section("范围",C_ACCENT)
+    for _,e in ipairs(RANGE_ROWS) do
+        row(e.Label,function() return fmtNum(CONFIG[e.Key],e.Format)..e.Suffix end,function() return true end,function()
+            local v=CONFIG[e.Key]+e.Step; if v>e.Max+0.0001 then v=e.Min end
+            v=math.floor(v*100+0.5)/100; CONFIG[e.Key]=v; saveSettings()
+        end)
     end
-
-    -- 图例（一个整体 Frame，内部绝对布局）
-    section("颜色图例", C_MUTED)
-    local legendItemHeight = 20
-    local legendCount = 5
-    local legendRows = math.ceil(legendCount / 2)
-    local legendHeight = legendRows * legendItemHeight + 4
-
-    local legendFrame = make("Frame", {
-        LayoutOrder = nextOrder(),
-        Size = UDim2.new(1, 0, 0, legendHeight),
-        BackgroundTransparency = 1,
-        ZIndex = 51,
-    }, scroll)
-
-    local legends = {
-        { Label = "T 阵营", Color = TEAM_COLORS.T },
-        { Label = "CT 阵营", Color = TEAM_COLORS.CT },
-        { Label = "队友", Color = CONFIG.TeamColor },
-        { Label = "残影", Color = CONFIG.GhostColor },
-        { Label = "识别失败", Color = CONFIG.UnknownColor },
-    }
-    for index, entry in ipairs(legends) do
-        local col = (index - 1) % 2
-        local r = math.floor((index - 1) / 2)
-        local x = col * 130
-        local ly = 2 + r * legendItemHeight
-        make("Frame", {
-            Position = UDim2.fromOffset(x, ly + 5),
-            Size = UDim2.fromOffset(10, 10),
-            BackgroundColor3 = entry.Color,
-            BorderSizePixel = 0,
-            ZIndex = 51,
-        }, legendFrame)
-        make("TextLabel", {
-            Position = UDim2.fromOffset(x + 16, ly),
-            Size = UDim2.fromOffset(110, legendItemHeight),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 11,
-            TextColor3 = C_TEXT,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            Text = entry.Label,
-            ZIndex = 51,
-        }, legendFrame)
+    section("颜色图例",C_MUTED)
+    local legendH=3*20+4
+    local lf=make("Frame",{LayoutOrder=no(),Size=UDim2.new(1,0,0,legendH),BackgroundTransparency=1,ZIndex=51},scroll)
+    local legends={{Label="T 阵营",Color=TEAM_COLORS.T},{Label="CT 阵营",Color=TEAM_COLORS.CT},{Label="队友",Color=CONFIG.TeamColor},{Label="残影",Color=CONFIG.GhostColor},{Label="识别失败",Color=CONFIG.UnknownColor}}
+    for idx,e in ipairs(legends) do
+        local col=(idx-1)%2; local r=math.floor((idx-1)/2)
+        local x=col*130; local ly=2+r*20
+        make("Frame",{Position=UDim2.fromOffset(x,ly+5),Size=UDim2.fromOffset(10,10),BackgroundColor3=e.Color,BorderSizePixel=0,ZIndex=51},lf)
+        make("TextLabel",{Position=UDim2.fromOffset(x+16,ly),Size=UDim2.fromOffset(110,20),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text=e.Label,ZIndex=51},lf)
     end
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,66),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="自瞄已强制 CameraType=Scriptable。\n按住 Q 时状态栏显示 目标/队友/死亡/屏外 计数。\n若目标=0 说明 FOV 内真的没人。",ZIndex=51},scroll)
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="RShift 开关 · RCtrl 面板 · 按住 Q 自瞄",ZIndex=51},scroll)
 
-    -- 说明
-    local note = make("TextLabel", {
-        LayoutOrder = nextOrder(),
-        Size = UDim2.new(1, 0, 0, 66),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamMedium,
-        TextSize = 10,
-        TextColor3 = C_MUTED,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-        TextWrapped = true,
-        Text = "颜色取自 Player.Team.TeamColor。\n自瞄不锁队友、不锁身份不明。\n手机端可触摸拖动面板和小窗。",
-        ZIndex = 51,
-    }, scroll)
-
-    -- 底部提示
-    make("TextLabel", {
-        LayoutOrder = nextOrder(),
-        Size = UDim2.new(1, 0, 0, 18),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.Code,
-        TextSize = 10,
-        TextColor3 = C_MUTED,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "RShift 开关 · RCtrl 面板 · 按住 Q 自瞄",
-        ZIndex = 51,
-    }, scroll)
-
-    -- ============== 自动画布双保险 ==============
-    -- 自动模式若 1 秒后 CanvasSize 仍为 0（老执行器不支持 AutomaticCanvasSize）
-    -- 则切手动：监听 listLayout.AbsoluteContentSize
-    task.delay(1, function()
+    task.delay(1,function()
         if not scroll or not scroll.Parent then return end
-        if scroll.CanvasSize.Y.Offset < 10 then
+        if scroll.CanvasSize.Y.Offset<10 then
             pcall(function()
-                scroll.AutomaticCanvasSize = Enum.AutomaticSize.None
-                scroll.CanvasSize = UDim2.fromOffset(0, listLayout.AbsoluteContentSize.Y + 40)
+                scroll.AutomaticCanvasSize=Enum.AutomaticSize.None
+                scroll.CanvasSize=UDim2.fromOffset(0,listLayout.AbsoluteContentSize.Y+40)
                 listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-                    scroll.CanvasSize = UDim2.fromOffset(0, listLayout.AbsoluteContentSize.Y + 40)
+                    scroll.CanvasSize=UDim2.fromOffset(0,listLayout.AbsoluteContentSize.Y+40)
                 end)
             end)
         end
     end)
 
-    -- ============== 主面板拖动（PC 鼠标 + 手机触摸） ==============
-    local dragging, dragStart, startPos = false, Vector2.zero, UDim2.fromOffset(0, 0)
-    table.insert(panelConnections, header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = frame.Position
+    local dragging,dragStart,startPos=false,Vector2.zero,UDim2.fromOffset(0,0)
+    table.insert(panelConnections,header.InputBegan:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            dragging=true; dragStart=input.Position; startPos=frame.Position
         end
     end))
 
-    -- ============== 小悬浮窗 ==============
-    local mini = make("Frame", {
-        Name = randomName(),
-        Position = UDim2.fromOffset(24, 140),
-        Size = UDim2.fromOffset(230, 32),
-        BackgroundColor3 = C_BACKGROUND,
-        BackgroundTransparency = 0.08,
-        BorderSizePixel = 0,
-        ZIndex = 50,
-        Visible = false,
-    }, gui)
-    make("UICorner", { CornerRadius = UDim.new(0, 6) }, mini)
-    make("UIStroke", { Color = C_STROKE }, mini)
-    miniFrame = mini
+    local mini=make("Frame",{Name=randomName(),Position=UDim2.fromOffset(24,140),Size=UDim2.fromOffset(230,32),BackgroundColor3=C_BACKGROUND,BackgroundTransparency=0.08,BorderSizePixel=0,ZIndex=50,Visible=false},gui)
+    make("UICorner",{CornerRadius=UDim.new(0,6)},mini)
+    make("UIStroke",{Color=C_STROKE},mini)
+    miniFrame=mini
+    make("TextLabel",{Position=UDim2.fromOffset(10,0),Size=UDim2.fromOffset(18,32),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=16,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="\u{2261}",ZIndex=51},mini)
+    local ms=make("TextLabel",{Position=UDim2.fromOffset(30,0),Size=UDim2.new(1,-64,1,0),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=11,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="就绪",ZIndex=51},mini)
+    miniStatusLabel=ms
+    local exp=make("TextButton",{AnchorPoint=Vector2.new(1,0.5),Position=UDim2.new(1,-6,0.5,0),Size=UDim2.fromOffset(26,26),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=18,TextColor3=C_MUTED,Text="+",AutoButtonColor=false,ZIndex=51},mini)
+    exp.MouseEnter:Connect(function() exp.TextColor3=C_TEXT end)
+    exp.MouseLeave:Connect(function() exp.TextColor3=C_MUTED end)
+    exp.MouseButton1Click:Connect(function() mini.Visible=false; frame.Visible=true end)
 
-    make("TextLabel", {
-        Position = UDim2.fromOffset(10, 0),
-        Size = UDim2.fromOffset(18, 32),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 16,
-        TextColor3 = C_MUTED,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "\u{2261}",
-        ZIndex = 51,
-    }, mini)
-
-    local miniStatus = make("TextLabel", {
-        Position = UDim2.fromOffset(30, 0),
-        Size = UDim2.new(1, -64, 1, 0),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.Code,
-        TextSize = 11,
-        TextColor3 = C_MUTED,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "就绪",
-        ZIndex = 51,
-    }, mini)
-    miniStatusLabel = miniStatus
-
-    local expand = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -6, 0.5, 0),
-        Size = UDim2.fromOffset(26, 26),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 18,
-        TextColor3 = C_MUTED,
-        Text = "+",
-        AutoButtonColor = false,
-        ZIndex = 51,
-    }, mini)
-    expand.MouseEnter:Connect(function() expand.TextColor3 = C_TEXT end)
-    expand.MouseLeave:Connect(function() expand.TextColor3 = C_MUTED end)
-    expand.MouseButton1Click:Connect(function()
-        mini.Visible = false
-        frame.Visible = true
-    end)
-
-    -- 小窗拖动（PC 鼠标 + 手机触摸）
-    local miniDrag, miniStart, miniPos = false, Vector2.zero, UDim2.fromOffset(0, 0)
-    table.insert(panelConnections, mini.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            miniDrag = true
-            miniStart = input.Position
-            miniPos = mini.Position
+    local md,ms2,mp=false,Vector2.zero,UDim2.fromOffset(0,0)
+    table.insert(panelConnections,mini.InputBegan:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            md=true; ms2=input.Position; mp=mini.Position
         end
     end))
-
-    -- 统一的结束/移动处理
-    table.insert(panelConnections, UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-            miniDrag = false
-        end
+    table.insert(panelConnections,UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=false; md=false end
     end))
-
-    table.insert(panelConnections, UserInputService.InputChanged:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.MouseMovement
-            and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    table.insert(panelConnections,UserInputService.InputChanged:Connect(function(input)
+        if input.UserInputType~=Enum.UserInputType.MouseMovement and input.UserInputType~=Enum.UserInputType.Touch then return end
         if dragging then
-            local d = input.Position - dragStart
-            frame.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + d.X,
-                startPos.Y.Scale, startPos.Y.Offset + d.Y
-            )
+            local d=input.Position-dragStart
+            frame.Position=UDim2.new(startPos.X.Scale,startPos.X.Offset+d.X,startPos.Y.Scale,startPos.Y.Offset+d.Y)
         end
-        if miniDrag then
-            local d = input.Position - miniStart
-            mini.Position = UDim2.new(
-                miniPos.X.Scale, miniPos.X.Offset + d.X,
-                miniPos.Y.Scale, miniPos.Y.Offset + d.Y
-            )
+        if md then
+            local d=input.Position-ms2
+            mini.Position=UDim2.new(mp.X.Scale,mp.X.Offset+d.X,mp.Y.Scale,mp.Y.Offset+d.Y)
         end
     end))
-
     return frame
 end
 
--- ============================================================
--- 目标收集
--- ============================================================
-type Target = {
-    character: Model, player: Player?, team: any,
-    root: BasePart, head: BasePart,
-    distance: number, isTeammate: boolean,
-}
+type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean}
 
 local function collectTargets(camera)
-    local origin = camera.CFrame.Position
-    local localTeam = readLocalTeam()
-    local candidates = {}
-    local seenPlayers = {}
-
-    for _, character in ipairs(getCharacters()) do
-        local player = resolvePlayer(character)
-        if player == LocalPlayer then
-            state.skippedSelf += 1
-            continue
+    local origin=camera.CFrame.Position
+    local localTeam=readLocalTeam()
+    local candidates={}; local seenPlayers={}
+    for _,ch in ipairs(getCharacters()) do
+        local p=resolvePlayer(ch)
+        if p==LocalPlayer then state.skippedSelf+=1; continue end
+        if p and seenPlayers[p] then continue end
+        local root=ch:FindFirstChild("HumanoidRootPart")
+        local head=ch:FindFirstChild("Head")
+        if not (root and root:IsA("BasePart") and head and head:IsA("BasePart")) then continue end
+        local dist=(root.Position-origin).Magnitude
+        local team=readTeam(p,ch)
+        if CONFIG.LastSeen and p and dist<50000 then
+            lastSeen[p]={position=root.Position,time=os.clock(),team=team}
         end
-        if player and seenPlayers[player] then continue end
-        local root = character:FindFirstChild("HumanoidRootPart")
-        local head = character:FindFirstChild("Head")
-        if not (root and root:IsA("BasePart") and head and head:IsA("BasePart")) then
-            continue
-        end
-        local distance = (root.Position - origin).Magnitude
-        local team = readTeam(player, character)
-        if CONFIG.LastSeen and player and distance < 50000 then
-            lastSeen[player] = { position = root.Position, time = os.clock(), team = team }
-        end
-        if distance > 50000 then
-            state.parked += 1
-            continue
-        end
-        local isTeammate = isSameTeam(player, localTeam)
-        if CONFIG.TeamCheck and isTeammate then
-            state.skippedTeam += 1
-            continue
-        end
-        if distance > CONFIG.MaxDistance then
-            state.outOfRange += 1
-            continue
-        end
-        if player then seenPlayers[player] = true end
-        if player == nil then state.unknownPlayer += 1 end
-        table.insert(candidates, {
-            character = character, player = player, team = team,
-            root = root, head = head, distance = distance, isTeammate = isTeammate,
-        })
+        if dist>50000 then state.parked+=1; continue end
+        local isT=isSameTeam(p,localTeam)
+        if CONFIG.TeamCheck and isT then state.skippedTeam+=1; continue end
+        if dist>CONFIG.MaxDistance then state.outOfRange+=1; continue end
+        if p then seenPlayers[p]=true end
+        if p==nil then state.unknownPlayer+=1 end
+        table.insert(candidates,{character=ch,player=p,team=team,root=root,head=head,distance=dist,isTeammate=isT})
     end
-    table.sort(candidates, function(a, b) return a.distance < b.distance end)
+    table.sort(candidates,function(a,b) return a.distance<b.distance end)
     return candidates
 end
 
--- ============================================================
--- ESP 绘制
--- ============================================================
-local function drawTarget(slot, camera, target)
-    local headPoint = camera:WorldToViewportPoint(target.head.Position + Vector3.new(0, 0.4, 0))
-    local feetPoint = camera:WorldToViewportPoint(target.root.Position - Vector3.new(0, 2.6, 0))
-    if headPoint.Z <= 0 or feetPoint.Z <= 0 then
-        state.offscreen += 1
-        return false
-    end
-    local topY = headPoint.Y
-    local height = math.abs(feetPoint.Y - topY)
-    if height <= 6 then
-        state.offscreen += 1
-        return false
-    end
-    local width = height * 0.44
-    local centerX = (headPoint.X + feetPoint.X) * 0.5
-    local color = colorFor(target.player, target.character, target.team, target.isTeammate)
-    if CONFIG.ShowBoxes then
-        slot:drawBox(centerX - width * 0.5, topY, width, height, color, CONFIG.BoxThickness)
-    end
+local function drawTarget(slot,camera,target)
+    local hp=camera:WorldToViewportPoint(target.head.Position+Vector3.new(0,0.4,0))
+    local fp=camera:WorldToViewportPoint(target.root.Position-Vector3.new(0,2.6,0))
+    if hp.Z<=0 or fp.Z<=0 then state.offscreen+=1; return false end
+    local topY=hp.Y; local h=math.abs(fp.Y-topY)
+    if h<=6 then state.offscreen+=1; return false end
+    local w=h*0.44; local cx=(hp.X+fp.X)*0.5
+    local color=colorFor(target.player,target.character,target.team,target.isTeammate)
+    if CONFIG.ShowBoxes then slot:drawBox(cx-w*0.5,topY,w,h,color,CONFIG.BoxThickness) end
     if CONFIG.ShowNames then
-        local label = readName(target.character)
-        if target.isTeammate then label = label .. "（队友）" end
-        slot:drawName(label, centerX, math.max(topY - 12, 8), color)
+        local l=readName(target.character)
+        if target.isTeammate then l=l.."（队友）" end
+        slot:drawName(l,cx,math.max(topY-12,8),color)
     end
-    if CONFIG.ShowDistance then
-        slot:drawDistance(
-            string.format("%d 米", math.floor(target.distance * CONFIG.StudsPerMeter)),
-            centerX, topY + height + 8, color
-        )
-    end
+    if CONFIG.ShowDistance then slot:drawDistance(string.format("%d 米",math.floor(target.distance*CONFIG.StudsPerMeter)),cx,topY+h+8,color) end
     if CONFIG.ShowHealth then
-        local maxH = readMaxHealth(target.character, target.player)
-        slot:drawHealth(
-            readHealth(target.character) / math.max(maxH, 1),
-            centerX - width * 0.5 - 6, topY, height
-        )
+        local mh=readMaxHealth(target.character,target.player)
+        slot:drawHealth(readHealth(target.character)/math.max(mh,1),cx-w*0.5-6,topY,h)
     end
     return true
 end
 
-local function drawGhost(slot, camera, position, color, age, name)
-    local top = camera:WorldToViewportPoint(position + Vector3.new(0, 2.2, 0))
-    local bottom = camera:WorldToViewportPoint(position - Vector3.new(0, 2.6, 0))
-    if top.Z <= 0 or bottom.Z <= 0 then return false end
-    local height = math.abs(bottom.Y - top.Y)
-    if height <= 6 then return false end
-    local width = height * 0.44
-    local cx = (top.X + bottom.X) * 0.5
-    if CONFIG.ShowBoxes then
-        slot:drawBox(cx - width * 0.5, top.Y, width, height, color, CONFIG.BoxThickness)
-    end
-    if CONFIG.ShowNames then
-        slot:drawName(name, cx, math.max(top.Y - 12, 8), color)
-    end
-    if CONFIG.ShowDistance then
-        slot:drawDistance(string.format("%d 秒前", math.floor(age)), cx, top.Y + height + 8, color)
-    end
+local function drawGhost(slot,camera,pos,color,age,name)
+    local top=camera:WorldToViewportPoint(pos+Vector3.new(0,2.2,0))
+    local bot=camera:WorldToViewportPoint(pos-Vector3.new(0,2.6,0))
+    if top.Z<=0 or bot.Z<=0 then return false end
+    local h=math.abs(bot.Y-top.Y); if h<=6 then return false end
+    local w=h*0.44; local cx=(top.X+bot.X)*0.5
+    if CONFIG.ShowBoxes then slot:drawBox(cx-w*0.5,top.Y,w,h,color,CONFIG.BoxThickness) end
+    if CONFIG.ShowNames then slot:drawName(name,cx,math.max(top.Y-12,8),color) end
+    if CONFIG.ShowDistance then slot:drawDistance(string.format("%d 秒前",math.floor(age)),cx,top.Y+h+8,color) end
     return true
 end
 
 local function update()
-    local camera = Workspace.CurrentCamera
+    local camera=Workspace.CurrentCamera
     if not camera then return end
-    state.characters = #getCharacters()
-    state.skippedSelf = 0
-    state.skippedTeam = 0
-    state.outOfRange = 0
-    state.offscreen = 0
-    state.parked = 0
-    state.ghosts = 0
-    state.targets = 0
-    state.unknownPlayer = 0
-
-    if not CONFIG.Enabled then
-        for _, s in ipairs(slots) do s:hide() end
-        return
+    state.characters=#getCharacters()
+    state.skippedSelf=0; state.skippedTeam=0; state.outOfRange=0
+    state.offscreen=0; state.parked=0; state.ghosts=0; state.targets=0; state.unknownPlayer=0
+    if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end return end
+    local used=0; local drawn={}
+    for _,t in ipairs(collectTargets(camera)) do
+        if used>=#slots then break end
+        used+=1
+        local s=slots[used]; s:hide()
+        if drawTarget(s,camera,t) then
+            if t.player then drawn[t.player]=true end
+            state.targets+=1
+        else used-=1 end
     end
-
-    local used = 0
-    local drawnPlayers = {}
-    for _, target in ipairs(collectTargets(camera)) do
-        if used >= #slots then break end
-        used += 1
-        local slot = slots[used]
-        slot:hide()
-        if drawTarget(slot, camera, target) then
-            if target.player then drawnPlayers[target.player] = true end
-            state.targets += 1
-        else
-            used -= 1
-        end
-    end
-
     if CONFIG.LastSeen then
-        local now = os.clock()
-        local localTeam = readLocalTeam()
-        local origin = camera.CFrame.Position
-        for p, rec in pairs(lastSeen) do
-            if p.Parent == nil or now - rec.time > CONFIG.LastSeenDuration then
-                lastSeen[p] = nil
-            end
+        local now=os.clock(); local localTeam=readLocalTeam(); local origin=camera.CFrame.Position
+        for p,rec in pairs(lastSeen) do
+            if p.Parent==nil or now-rec.time>CONFIG.LastSeenDuration then lastSeen[p]=nil end
         end
-        for p, rec in pairs(lastSeen) do
-            if used >= #slots then break end
-            local age = now - rec.time
-            local hidden = not drawnPlayers[p]
-            local teamAllowed = not CONFIG.TeamCheck
-                or rec.team == nil or rec.team ~= localTeam or rec.team == "Spectator"
-            if hidden and age > 0.15 and teamAllowed
-                and (rec.position - origin).Magnitude <= CONFIG.MaxDistance then
-                used += 1
-                local slot = slots[used]
-                slot:hide()
-                if drawGhost(slot, camera, rec.position, CONFIG.GhostColor, age, p.Name) then
-                    state.ghosts += 1
-                else
-                    used -= 1
-                end
+        for p,rec in pairs(lastSeen) do
+            if used>=#slots then break end
+            local age=now-rec.time
+            local hidden=not drawn[p]
+            local allowed=not CONFIG.TeamCheck or rec.team==nil or rec.team~=localTeam or rec.team=="Spectator"
+            if hidden and age>0.15 and allowed and (rec.position-origin).Magnitude<=CONFIG.MaxDistance then
+                used+=1
+                local s=slots[used]; s:hide()
+                if drawGhost(s,camera,rec.position,CONFIG.GhostColor,age,p.Name) then state.ghosts+=1 else used-=1 end
             end
         end
     end
-
-    for i = used + 1, #slots do slots[i]:hide() end
+    for i=used+1,#slots do slots[i]:hide() end
 end
 
 -- ============================================================
--- 自瞄
+-- 自瞄 v9（强制 Scriptable + 诊断 + 身份未知也锁）
 -- ============================================================
+local originalCameraType = nil
+
 local function getAimbotTarget()
-    local camera = Workspace.CurrentCamera
+    local camera=Workspace.CurrentCamera
     if not camera then return nil end
-    local vp = camera.ViewportSize
-    local center = Vector2.new(vp.X / 2, vp.Y / 2)
-    local localTeam = readLocalTeam()
-    local bestHead = nil
-    local bestDist = CONFIG.AimbotFOV
+    local vp=camera.ViewportSize
+    local center=Vector2.new(vp.X/2,vp.Y/2)
+    local localTeam=readLocalTeam()
+    local localChar=LocalPlayer.Character
+    local bestHead=nil
+    local bestDist=CONFIG.AimbotFOV
 
-    for _, character in ipairs(getCharacters()) do
-        local player = resolvePlayer(character)
-        if player == LocalPlayer then continue end
-        if player == nil then continue end
-        if isSameTeam(player, localTeam) then continue end
+    state.aimTotal=0
+    state.aimSkippedTeam=0
+    state.aimSkippedDead=0
+    state.aimSkippedOffscreen=0
 
-        local head = character:FindFirstChild("Head")
+    for _,ch in ipairs(getCharacters()) do
+        if ch==localChar then continue end
+        local p=resolvePlayer(ch)
+        if p==LocalPlayer then continue end
+
+        -- 队伍判断：只在能确认是队友时跳过（身份未知也尝试锁定）
+        local team=readTeam(p,ch)
+        local sameT=false
+        if p and p.Team and LocalPlayer.Team then
+            sameT=(p.Team==LocalPlayer.Team)
+        elseif team~=nil and localTeam~=nil then
+            sameT=(team==localTeam and team~="Spectator")
+        end
+        if sameT then state.aimSkippedTeam+=1; continue end
+
+        local head=ch:FindFirstChild("Head")
         if not (head and head:IsA("BasePart")) then continue end
+        local humanoid=ch:FindFirstChildOfClass("Humanoid")
+        if humanoid and humanoid.Health<=0 then state.aimSkippedDead+=1; continue end
 
-        local humanoid = character:FindFirstChildOfClass("Humanoid")
-        if humanoid and humanoid.Health <= 0 then continue end
+        local sp,onScreen=camera:WorldToViewportPoint(head.Position)
+        if not onScreen or sp.Z<=0 then state.aimSkippedOffscreen+=1; continue end
 
-        local screenPos, onScreen = camera:WorldToViewportPoint(head.Position)
-        if not onScreen or screenPos.Z <= 0 then continue end
-
-        local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
-        if dist <= bestDist then
-            bestDist = dist
-            bestHead = head
+        local dist=(Vector2.new(sp.X,sp.Y)-center).Magnitude
+        if dist<=CONFIG.AimbotFOV then
+            state.aimTotal+=1
+            if dist<=bestDist then
+                bestDist=dist
+                bestHead=head
+            end
         end
     end
     return bestHead
 end
 
-local aimbotRenderName = randomName() .. "_aim"
+local aimbotRenderName=randomName().."_aim"
 
-RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value + 10, function(dt)
+RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value+200, function(dt)
     if not state.running then return end
-    local camera = Workspace.CurrentCamera
+    local camera=Workspace.CurrentCamera
     if not camera then return end
 
-    local showFov = CONFIG.Aimbot and CONFIG.ShowFOV
-    local vp = camera.ViewportSize
-
+    local showFov=CONFIG.Aimbot and CONFIG.ShowFOV
+    local vp=camera.ViewportSize
     if fovDrawingCircle then
-        fovDrawingCircle.Visible = showFov
+        fovDrawingCircle.Visible=showFov
         if showFov then
-            fovDrawingCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
-            fovDrawingCircle.Radius = CONFIG.AimbotFOV
+            fovDrawingCircle.Position=Vector2.new(vp.X/2,vp.Y/2)
+            fovDrawingCircle.Radius=CONFIG.AimbotFOV
         end
     end
     if fovCircleGui then
         if showFov then
             ensureFovGui()
-            fovCircleGui.Visible = true
-            fovCircleGui.Size = UDim2.fromOffset(CONFIG.AimbotFOV * 2, CONFIG.AimbotFOV * 2)
+            fovCircleGui.Visible=true
+            fovCircleGui.Size=UDim2.fromOffset(CONFIG.AimbotFOV*2,CONFIG.AimbotFOV*2)
         else
-            fovCircleGui.Visible = false
+            fovCircleGui.Visible=false
         end
     end
 
-    if not CONFIG.Aimbot then
-        state.aimTarget = 0
-        return
-    end
-    if not UserInputService:IsKeyDown(CONFIG.AimbotKey) then
-        state.aimTarget = 0
+    local shouldAim = CONFIG.Aimbot and UserInputService:IsKeyDown(CONFIG.AimbotKey)
+    if not shouldAim then
+        state.aimTarget=0
+        -- 恢复原相机类型
+        if originalCameraType~=nil then
+            pcall(function() camera.CameraType=originalCameraType end)
+            originalCameraType=nil
+        end
         return
     end
 
-    local head = getAimbotTarget()
+    local head=getAimbotTarget()
     if not head then
-        state.aimTarget = 0
+        state.aimTarget=0
         return
     end
-    state.aimTarget = 1
+    state.aimTarget=1
 
-    local current = camera.CFrame
-    local desired = CFrame.lookAt(current.Position, head.Position)
-    local smooth = math.clamp(CONFIG.AimbotSmooth, 0, 0.9)
-    local speed = (1 - smooth) * 30 + 2
-    local alpha = math.clamp(1 - math.exp(-speed * dt), 0, 1)
-    camera.CFrame = current:Lerp(desired, alpha)
+    -- 关键：切 Scriptable
+    if camera.CameraType~=Enum.CameraType.Scriptable then
+        if originalCameraType==nil then originalCameraType=camera.CameraType end
+        pcall(function() camera.CameraType=Enum.CameraType.Scriptable end)
+    end
+
+    local current=camera.CFrame
+    local desired=CFrame.lookAt(current.Position, head.Position)
+    local smooth=math.clamp(CONFIG.AimbotSmooth,0,0.9)
+    local speed=(1-smooth)*30+2
+    local alpha=math.clamp(1-math.exp(-speed*dt),0,1)
+    camera.CFrame=current:Lerp(desired,alpha)
 end)
 
--- ============================================================
--- 自检
--- ============================================================
 local function showSelfTest()
     if not CONFIG.SelfTest then return end
-    local gui = ensureGui()
-    local marker = make("Frame", {
-        Name = randomName(),
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(150, 190),
-        BackgroundTransparency = 1,
-    }, gui)
-    make("UIStroke", { Color = Color3.fromRGB(80, 255, 140), Thickness = 2 }, marker)
-    make("TextLabel", {
-        Size = UDim2.fromScale(1, 0),
-        Position = UDim2.fromScale(0, 0.5),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 12,
-        TextColor3 = Color3.fromRGB(80, 255, 140),
-        Text = "GUI 正常",
-    }, marker)
-    task.delay(3, function() pcall(function() marker:Destroy() end) end)
+    local gui=ensureGui()
+    local m=make("Frame",{Name=randomName(),AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),Size=UDim2.fromOffset(150,190),BackgroundTransparency=1},gui)
+    make("UIStroke",{Color=Color3.fromRGB(80,255,140),Thickness=2},m)
+    make("TextLabel",{Size=UDim2.fromScale(1,0),Position=UDim2.fromScale(0,0.5),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=12,TextColor3=Color3.fromRGB(80,255,140),Text="GUI 正常"},m)
+    task.delay(3,function() pcall(function() m:Destroy() end) end)
 end
 
--- ============================================================
--- ESP 渲染循环
--- ============================================================
-local renderName = randomName()
+local renderName=randomName()
 RunService:BindToRenderStep(renderName, CONFIG.RenderPriority, function()
     if not state.running then return end
-    local ok, err = pcall(update)
+    local ok,err=pcall(update)
     if not ok then
-        state.errors += 1
-        state.lastError = tostring(err)
-        if state.errors == 3 then
-            warn("[ESP] 渲染错误: " .. tostring(err))
-        elseif state.errors > 20 then
-            state.running = false
+        state.errors+=1; state.lastError=tostring(err)
+        if state.errors==3 then warn("[ESP] 渲染错误: "..tostring(err))
+        elseif state.errors>20 then
+            state.running=false
             pcall(function() RunService:UnbindFromRenderStep(renderName) end)
         end
     end
 end)
 
--- ============================================================
--- 热键
--- ============================================================
-local hotkeyConnection = UserInputService.InputBegan:Connect(function(input, processed)
+local hotkeyConnection=UserInputService.InputBegan:Connect(function(input,processed)
     if processed then return end
-    if input.KeyCode == CONFIG.ToggleKey then
-        CONFIG.Enabled = not CONFIG.Enabled
-        if not CONFIG.Enabled then
-            for _, s in ipairs(slots) do s:hide() end
-        end
-    elseif input.KeyCode == CONFIG.PanelKey and panelFrame then
-        state.panelVisible = not state.panelVisible
-        panelFrame.Visible = state.panelVisible
-        if miniFrame and state.panelVisible then miniFrame.Visible = false end
+    if input.KeyCode==CONFIG.ToggleKey then
+        CONFIG.Enabled=not CONFIG.Enabled
+        if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end end
+    elseif input.KeyCode==CONFIG.PanelKey and panelFrame then
+        state.panelVisible=not state.panelVisible
+        panelFrame.Visible=state.panelVisible
+        if miniFrame and state.panelVisible then miniFrame.Visible=false end
     end
 end)
 
--- ============================================================
--- 状态循环
--- ============================================================
 task.spawn(function()
     while state.running do
-        local parts = {}
-        table.insert(parts, string.format("绘制 %d", state.targets))
-        if state.ghosts > 0 then
-            table.insert(parts, string.format("残影 %d", state.ghosts))
+        local parts={}
+        table.insert(parts,string.format("绘制 %d",state.targets))
+        if state.ghosts>0 then table.insert(parts,string.format("残影 %d",state.ghosts)) end
+        if state.parked>0 then table.insert(parts,string.format("隐藏 %d",state.parked)) end
+        if state.unknownPlayer>0 then table.insert(parts,string.format("未知 %d",state.unknownPlayer)) end
+        if state.aimTarget>0 then
+            table.insert(parts,"★ 锁定中")
+        elseif CONFIG.Aimbot and UserInputService:IsKeyDown(CONFIG.AimbotKey) then
+            table.insert(parts,string.format("自瞄[目标%d 队友%d 死亡%d 屏外%d]",state.aimTotal,state.aimSkippedTeam,state.aimSkippedDead,state.aimSkippedOffscreen))
         end
-        if state.parked > 0 then
-            table.insert(parts, string.format("隐藏 %d", state.parked))
-        end
-        if state.unknownPlayer > 0 then
-            table.insert(parts, string.format("未知 %d", state.unknownPlayer))
-        end
-        if state.aimTarget > 0 then
-            table.insert(parts, "★ 锁定中")
-        end
-        if state.errors > 0 then
-            table.insert(parts, string.format("错误 %d", state.errors))
-        end
-        local text = table.concat(parts, "  ·  ")
-
+        if state.errors>0 then table.insert(parts,string.format("错误 %d",state.errors)) end
+        local text=table.concat(parts,"  ·  ")
         if statusLabel then
-            statusLabel.Text = text
-            statusLabel.TextColor3 = if state.errors > 0 then C_ACCENT
-                elseif state.aimTarget > 0 then C_AIM else C_MUTED
+            statusLabel.Text=text
+            statusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.aimTarget>0 then C_AIM else C_MUTED
         end
         if miniStatusLabel then
-            miniStatusLabel.Text = text
-            miniStatusLabel.TextColor3 = if state.errors > 0 then C_ACCENT
-                elseif state.aimTarget > 0 then C_AIM else C_MUTED
+            miniStatusLabel.Text=text
+            miniStatusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.aimTarget>0 then C_AIM else C_MUTED
         end
-
         if CONFIG.Debug then
-            print(string.format(
-                "[ESP] %s: 角色=%d 绘制=%d 残影=%d 隐藏=%d 未知=%d 锁定=%d 队友=%d 超距=%d 屏外=%d 错误=%d",
-                backendName, state.characters, state.targets, state.ghosts,
-                state.parked, state.unknownPlayer, state.aimTarget, state.skippedTeam,
-                state.outOfRange, state.offscreen, state.errors
-            ))
+            print(string.format("[ESP] %s: 角色=%d 绘制=%d 残影=%d 隐藏=%d 未知=%d 锁定=%d 队友=%d 超距=%d 屏外=%d 错误=%d",
+                backendName,state.characters,state.targets,state.ghosts,state.parked,state.unknownPlayer,
+                state.aimTarget,state.skippedTeam,state.outOfRange,state.offscreen,state.errors))
         end
         task.wait(1)
     end
 end)
 
--- ============================================================
--- 公共 API
--- ============================================================
-local api = {}
-function api.SetEnabled(v)
-    CONFIG.Enabled = v
-    if not v then for _, s in ipairs(slots) do s:hide() end end
-end
+local api={}
+function api.SetEnabled(v) CONFIG.Enabled=v; if not v then for _,s in ipairs(slots) do s:hide() end end end
 function api.Toggle() api.SetEnabled(not CONFIG.Enabled) end
-function api.SetConfig(key, value)
-    if CONFIG[key] ~= nil then
-        CONFIG[key] = value
-        saveSettings()
-    end
-end
+function api.SetConfig(k,v) if CONFIG[k]~=nil then CONFIG[k]=v; saveSettings() end end
 function api.GetConfig() return CONFIG end
 function api.GetStatus()
     return {
-        backend = backendName, characters = state.characters, targets = state.targets,
-        ghosts = state.ghosts, parked = state.parked, skippedSelf = state.skippedSelf,
-        skippedTeam = state.skippedTeam, outOfRange = state.outOfRange,
-        offscreen = state.offscreen, unknownPlayer = state.unknownPlayer,
-        aimTarget = state.aimTarget, errors = state.errors, lastError = state.lastError,
-        canvasY = scrollFrame and scrollFrame.CanvasSize.Y.Offset or 0,
-        viewportY = scrollFrame and scrollFrame.AbsoluteSize.Y or 0,
-        guiParent = uiRoot and uiRoot.Parent and uiRoot.Parent:GetFullName() or "无",
+        backend=backendName, characters=state.characters, targets=state.targets,
+        ghosts=state.ghosts, parked=state.parked, skippedSelf=state.skippedSelf,
+        skippedTeam=state.skippedTeam, outOfRange=state.outOfRange,
+        offscreen=state.offscreen, unknownPlayer=state.unknownPlayer,
+        aimTarget=state.aimTarget,
+        aimTotal=state.aimTotal, aimSkippedTeam=state.aimSkippedTeam,
+        aimSkippedDead=state.aimSkippedDead, aimSkippedOffscreen=state.aimSkippedOffscreen,
+        cameraType=tostring((Workspace.CurrentCamera and Workspace.CurrentCamera.CameraType) or "nil"),
+        errors=state.errors, lastError=state.lastError,
     }
 end
 function api.Destroy()
-    state.running = false
-    Environment.KontraESP = nil
+    state.running=false; Environment.KontraESP=nil
     pcall(function() RunService:UnbindFromRenderStep(renderName) end)
     pcall(function() RunService:UnbindFromRenderStep(aimbotRenderName) end)
     pcall(function() hotkeyConnection:Disconnect() end)
-    for _, c in ipairs(panelConnections) do pcall(function() c:Disconnect() end) end
-    panelConnections = {}
-    for _, s in ipairs(slots) do pcall(function() s:hide() end) end
+    for _,c in ipairs(panelConnections) do pcall(function() c:Disconnect() end) end
+    panelConnections={}
+    for _,s in ipairs(slots) do pcall(function() s:hide() end) end
     pcall(destroyBackend)
     if fovDrawingCircle then pcall(function() fovDrawingCircle:Remove() end) end
-    if uiRoot then
-        pcall(function() uiRoot:Destroy() end)
-        uiRoot = nil
+    if originalCameraType and Workspace.CurrentCamera then
+        pcall(function() Workspace.CurrentCamera.CameraType=originalCameraType end)
     end
-    if fovRoot then
-        pcall(function() fovRoot:Destroy() end)
-        fovRoot = nil
-    end
-    slots = {}
+    if uiRoot then pcall(function() uiRoot:Destroy() end); uiRoot=nil end
+    if fovRoot then pcall(function() fovRoot:Destroy() end); fovRoot=nil end
+    slots={}
 end
 
-Environment.KontraESP = api
+Environment.KontraESP=api
 buildPanel()
 showSelfTest()
 
-print(string.format(
-    "[ESP] 就绪：%s 后端，%d 个槽位，RShift 开关，RCtrl 面板，按住 Q 自瞄",
-    backendName, CONFIG.Pool
-))
+print(string.format("[ESP] 就绪：%s 后端，%d 槽位，RShift 开关，RCtrl 面板，按住 Q 自瞄",backendName,CONFIG.Pool))
