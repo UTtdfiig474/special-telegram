@@ -1,11 +1,14 @@
 --!strict
 --[[
-    KONTRA ESP + 自瞄  (v14)
-    
-    v14 改动：
-      * "瞄"按钮改为点击开关（再点关闭，按钮变红）
-      * 自瞄锁定的目标 ESP 框加橙色高亮外框
-      * 新增"无扩散"实验性功能（面板手动开启）
+    KONTRA ESP + 静默自瞄  (v17 · 敌方阵营透视)
+
+    v17 核心：
+      * EnemyOnly：只透"游戏判定我能造成伤害"的目标（敌对方）
+      * 队友 / 观战者 / 身份未知 → 不画
+      * 透视无视墙（墙后敌人照样透）
+      * 静默自瞄也用同一过滤，只锁敌人
+
+    可选：RequireLineOfSight（默认关）= 再叠加视线检测
 ]]
 
 local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
@@ -17,17 +20,18 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
-local aimEngine = "开关触摸+相机"
-
 local CONFIG = {
     Enabled=true, ToggleKey=Enum.KeyCode.RightShift, PanelKey=Enum.KeyCode.RightControl,
     Panel=true, Backend="auto",
     ShowBoxes=true, ShowNames=true, ShowHealth=true, ShowDistance=true, BoxThickness=1,
-    TeamCheck=false, MaxDistance=2000,
+    -- 核心：只透敌人（能造成伤害的目标）
+    EnemyOnly=true,       -- 只画确认是敌人的目标
+    ShowUnknown=false,    -- 身份未知时是否画（默认不画=保守）
+    RequireLineOfSight=false, -- 额外叠加视线检测（默认关，墙后也透）
     LastSeen=true, LastSeenDuration=6, SelfTest=true, Debug=false,
+    MaxDistance=2000,
     Aimbot=false, AimbotKey=Enum.KeyCode.Q,
-    AimbotFOV=120, AimbotSmooth=0.45, ShowFOV=true, ShowAimButton=true,
-    NoSpread=false,   -- 默认关，面板开启后生效
+    AimbotFOV=150, ShowFOV=true, ShowAimButton=true,
     TeamColor=Color3.fromRGB(110,220,140), GhostColor=Color3.fromRGB(152,152,168),
     CustomColor=Color3.fromRGB(255,59,127), UnknownColor=Color3.fromRGB(200,200,210),
     Pool=10, StudsPerMeter=0.28,
@@ -38,26 +42,25 @@ local CONFIG = {
 local TOGGLE_ROWS = {
     {Key="Enabled",Label="ESP 总开关"},{Key="ShowBoxes",Label="人物方框"},
     {Key="ShowNames",Label="玩家名字"},{Key="ShowHealth",Label="血量条"},
-    {Key="ShowDistance",Label="距离显示"},{Key="LastSeen",Label="残影标记"},
-    {Key="TeamCheck",Label="隐藏队友"},
+    {Key="ShowDistance",Label="距离显示"},
+    {Key="EnemyOnly",Label="只透敌人(默认)"},
+    {Key="ShowUnknown",Label="身份未知也透"},
+    {Key="RequireLineOfSight",Label="再叠加视线检测"},
+    {Key="LastSeen",Label="残影标记"},
 }
 local RANGE_ROWS = {
     {Key="MaxDistance",Label="探测半径",Min=100,Max=5000,Step=100,Suffix=" 格",Format="%d"},
     {Key="LastSeenDuration",Label="残影时长",Min=1,Max=30,Step=1,Suffix=" 秒",Format="%d"},
 }
 local AIMBOT_TOGGLE_ROWS = {
-    {Key="Aimbot",Label="自瞄（点击按钮）"},{Key="ShowFOV",Label="显示 FOV 圈"},
+    {Key="Aimbot",Label="静默自瞄（点击按钮）"},{Key="ShowFOV",Label="显示 FOV 圈"},
     {Key="ShowAimButton",Label="显示瞄准按钮"},
 }
 local AIMBOT_NUMBER_ROWS = {
     {Key="AimbotFOV",Label="FOV 半径",Min=50,Max=400,Step=25,Suffix=" 像素",Format="%d"},
-    {Key="AimbotSmooth",Label="平滑度",Min=0.1,Max=0.9,Step=0.1,Suffix="",Format="%.1f"},
-}
-local SPECIAL_TOGGLE_ROWS = {
-    {Key="NoSpread",Label="无扩散（实验性）"},
 }
 local TEAM_COLORS = {T=Color3.fromRGB(255,176,74),CT=Color3.fromRGB(96,165,250),Spectator=Color3.fromRGB(150,150,160)}
-local SAVE_KEYS = {"Enabled","TeamCheck","MaxDistance","ShowBoxes","ShowNames","ShowHealth","ShowDistance","LastSeen","LastSeenDuration","BoxThickness","Aimbot","ShowFOV","AimbotFOV","AimbotSmooth","ShowAimButton","NoSpread"}
+local SAVE_KEYS = {"Enabled","MaxDistance","ShowBoxes","ShowNames","ShowHealth","ShowDistance","EnemyOnly","ShowUnknown","RequireLineOfSight","LastSeen","LastSeenDuration","BoxThickness","Aimbot","ShowFOV","AimbotFOV","ShowAimButton"}
 local C_BACKGROUND=Color3.fromRGB(16,16,20)
 local C_STROKE=Color3.fromRGB(58,58,70)
 local C_TEXT=Color3.fromRGB(230,230,236)
@@ -142,7 +145,7 @@ local function ensureFovGui()
 end
 
 -- ============================================================
--- 瞄准按钮（点击开关）
+-- 瞄准按钮
 -- ============================================================
 local aimToggleActive = false
 
@@ -181,7 +184,7 @@ local function ensureAimButton()
     local label=make("TextLabel",{
         Size=UDim2.fromScale(1,1),BackgroundTransparency=1,
         Font=Enum.Font.GothamBold,TextSize=22,TextColor3=Color3.new(1,1,1),
-        Text="瞄",TextStrokeTransparency=0.3,Text="瞄",
+        Text="瞄",TextStrokeTransparency=0.3,
     },btn)
     aimBtnLabel=label
     aimTouchBtn=btn
@@ -218,13 +221,9 @@ local function ensureAimButton()
         if input.UserInputType==Enum.UserInputType.Touch
             or input.UserInputType==Enum.UserInputType.MouseButton1 then
             if not touchMoved then
-                -- 点击切换
                 aimToggleActive = not aimToggleActive
-                updateAimButtonVisual()
-            else
-                -- 拖动结束，恢复外观
-                updateAimButtonVisual()
             end
+            updateAimButtonVisual()
             touchStartPos = nil
             touchStartOrigin = nil
             touchMoved = false
@@ -293,6 +292,25 @@ local function isSameTeam(player, localTeam): boolean
     local t=readTeam(player,nil)
     return t~=nil and t==localTeam and t~="Spectator"
 end
+
+-- v17 核心：目标分类 enemy / teammate / spectator / unknown
+local function classifyTarget(player, character, localTeam): string
+    if player == nil then
+        return "unknown"
+    end
+    -- 优先原生 Team 对象比较
+    if player.Team ~= nil and LocalPlayer.Team ~= nil then
+        if player.Team == LocalPlayer.Team then return "teammate" end
+        return "enemy"
+    end
+    -- attribute 字符串比较
+    local team = readTeam(player, character)
+    if team == "Spectator" then return "spectator" end
+    if localTeam == nil or team == nil then return "unknown" end
+    if team == localTeam then return "teammate" end
+    return "enemy"
+end
+
 local function readName(character): string
     local tag=character:FindFirstChild("NameTag")
     local label=tag and tag:FindFirstChild("PlayerName",true)
@@ -330,7 +348,46 @@ local function colorFor(player, character, team, isTeammate): Color3
 end
 
 -- ============================================================
--- 渲染后端（槽位增加 drawLockBox）
+-- 可选：视线检测（默认关）
+-- ============================================================
+local losParams = RaycastParams.new()
+losParams.FilterType = Enum.RaycastFilterType.Exclude
+losParams.IgnoreWater = true
+local function refreshLosFilter()
+    local exclude = {}
+    if LocalPlayer.Character then table.insert(exclude, LocalPlayer.Character) end
+    losParams.FilterDescendantsInstances = exclude
+end
+refreshLosFilter()
+
+local losCache = {}
+local LOS_TTL = 0.05
+
+local function hasLineOfSight(character, camera): boolean
+    local cached = losCache[character]
+    local now = os.clock()
+    if cached and now - cached.t < LOS_TTL then return cached.v end
+
+    refreshLosFilter()
+    local origin = camera.CFrame.Position
+    local head = character:FindFirstChild("Head")
+    if not (head and head:IsA("BasePart")) then
+        losCache[character] = {v=false, t=now}; return false
+    end
+    local dir = head.Position - origin
+    local ok, result = pcall(function() return Workspace:Raycast(origin, dir, losParams) end)
+    local visible
+    if ok and result and result.Instance then
+        visible = result.Instance:IsDescendantOf(character) or result.Instance == character
+    else
+        visible = true
+    end
+    losCache[character] = {v=visible, t=now}
+    return visible
+end
+
+-- ============================================================
+-- 渲染后端
 -- ============================================================
 local DrawingLib=rawget(Environment,"Drawing")
 if type(DrawingLib)~="table" then
@@ -418,138 +475,127 @@ end
 
 local state={
     running=true, errors=0, targets=0, ghosts=0, characters=0,
-    skippedSelf=0, skippedTeam=0, outOfRange=0, offscreen=0, parked=0,
-    unknownPlayer=0, aimTarget=0,
+    skippedSelf=0, skippedTeam=0, skippedSpectator=0, skippedUnknown=0,
+    outOfRange=0, offscreen=0, parked=0,
     aimTotal=0, aimSkippedTeam=0, aimSkippedDead=0, aimSkippedOffscreen=0,
     aimSource="无",
+    silentLockedHead=nil, silentAimActive=false,
+    hookMode="none", hookInstalled=false, hookRedirects=0,
     lastError="", panelVisible=CONFIG.Panel,
-    cameraLocked=false,
-    lockedHead=nil,   -- 当前自瞄锁定的 Head
 }
 local lastSeen={}
 local slots={}
 for _=1,CONFIG.Pool do table.insert(slots,createSlot()) end
 
 -- ============================================================
--- 无扩散（实验性）
+-- 静默自瞄 hook
 -- ============================================================
-local spreadState = {
-    enabled = false,
-    found = 0,
-    cleared = 0,
-    targets = {},
-    lastScan = 0,
-    scanRunning = false,
-}
-
-local SPREAD_KEYWORDS = {"spread","scatter","bloom","bulletdeviation","bulletspread"}
-
-local function isSpreadName(name)
-    local n = name:lower()
-    for _,kw in ipairs(SPREAD_KEYWORDS) do
-        if n:find(kw) then return true end
-    end
-    return false
+local isScriptCaller
+do
+    local ok,v=pcall(function() return checkcaller end)
+    if ok and type(v)=="function" then isScriptCaller=v
+    else isScriptCaller=function() return false end end
 end
 
-local function scanAndClearSpread()
-    if spreadState.scanRunning then return end
-    spreadState.scanRunning = true
+local restoreHook=nil
 
-    local newTargets = {}
-    local found = 0
-    local function scanContainer(root)
-        local ok, descendants = pcall(function() return root:GetDescendants() end)
-        if not ok or not descendants then return end
-        for _,inst in ipairs(descendants) do
-            -- Attributes
-            local attrOk, attrs = pcall(function() return inst:GetAttributes() end)
-            if attrOk and attrs then
-                for attrName, attrVal in pairs(attrs) do
-                    if type(attrVal)=="number" and isSpreadName(attrName) then
-                        found += 1
-                        table.insert(newTargets,{inst=inst,kind="attr",name=attrName,original=attrVal})
-                    end
-                end
-            end
-            -- ValueBase
-            if inst:IsA("NumberValue") or inst:IsA("IntValue") then
-                if isSpreadName(inst.Name) then
-                    found += 1
-                    table.insert(newTargets,{inst=inst,kind="value",name=nil,original=inst.Value})
-                end
-            end
-        end
-    end
-
-    pcall(function() scanContainer(Workspace) end)
-    pcall(function() scanContainer(Players) end)
-    if LocalPlayer.Character then
-        pcall(function() scanContainer(LocalPlayer.Character) end)
-    end
-
-    local cleared = 0
-    for _,t in ipairs(newTargets) do
-        local ok = pcall(function()
-            if t.kind=="attr" then t.inst:SetAttribute(t.name, 0)
-            else t.inst.Value = 0 end
-        end)
-        if ok then cleared += 1 end
-    end
-
-    spreadState.targets = newTargets
-    spreadState.found = found
-    spreadState.cleared = cleared
-    spreadState.lastScan = os.clock()
-    spreadState.scanRunning = false
+local function shouldRedirect(): boolean
+    if not CONFIG.Aimbot then return false end
+    if not (aimToggleActive or UserInputService:IsKeyDown(CONFIG.AimbotKey)) then return false end
+    local head = state.silentLockedHead
+    if not head or not head.Parent then return false end
+    return true
 end
 
-local function restoreSpread()
-    for _,t in ipairs(spreadState.targets) do
-        pcall(function()
-            if t.kind=="attr" then t.inst:SetAttribute(t.name, t.original)
-            else t.inst.Value = t.original end
-        end)
-    end
-    spreadState.targets = {}
-    spreadState.found = 0
-    spreadState.cleared = 0
-    spreadState.enabled = false
-end
+local function tryInstallHook()
+    if state.hookInstalled then return end
 
-local function startNoSpread()
-    if spreadState.enabled then return end
-    spreadState.enabled = true
-    task.spawn(scanAndClearSpread)
-end
+    local hf = rawget(Environment,"hookfunction")
+    if type(hf)~="function" then hf = (function() local ok,v=pcall(function() return hookfunction end); if ok then return v end end)() end
+    local rf = rawget(Environment,"restorefunction")
+    if type(rf)~="function" then rf = (function() local ok,v=pcall(function() return restorefunction end); if ok then return v end end)() end
 
-local function stopNoSpread()
-    if not spreadState.enabled then return end
-    restoreSpread()
-end
-
--- 维持清零 + 周期重扫
-task.spawn(function()
-    while state.running do
-        if spreadState.enabled then
-            for _,t in ipairs(spreadState.targets) do
-                pcall(function()
-                    if t.kind=="attr" then
-                        if t.inst:GetAttribute(t.name) ~= 0 then
-                            t.inst:SetAttribute(t.name, 0)
+    if type(hf)=="function" then
+        local ok,err = pcall(function()
+            local oldRaycast
+            oldRaycast = hf(Workspace.Raycast, function(self, origin, direction, params)
+                if self == Workspace and not isScriptCaller() and shouldRedirect() then
+                    local head = state.silentLockedHead
+                    if head and head.Parent then
+                        local delta = head.Position - origin
+                        if delta.Magnitude > 0.5 and direction:Dot(delta) > 0 then
+                            direction = delta.Unit * direction.Magnitude
+                            state.hookRedirects += 1
                         end
-                    else
-                        if t.inst.Value ~= 0 then t.inst.Value = 0 end
                     end
-                end)
+                end
+                return oldRaycast(self, origin, direction, params)
+            end)
+            restoreHook = function()
+                if type(rf)=="function" then pcall(rf, oldRaycast)
+                else pcall(function() Workspace.Raycast = oldRaycast end) end
             end
-            if os.clock() - spreadState.lastScan > 5 then
-                task.spawn(scanAndClearSpread)
-            end
+        end)
+        if ok then
+            state.hookInstalled = true
+            state.hookMode = "hookfunction"
+            return
         end
-        task.wait(0.5)
+        warn("[silent] hookfunction 安装失败: "..tostring(err))
     end
-end)
+
+    local hmm = rawget(Environment,"hookmetamethod")
+    if type(hmm)~="function" then hmm = (function() local ok,v=pcall(function() return hookmetamethod end); if ok then return v end end)() end
+    local gnm = rawget(Environment,"getnamecallmethod")
+    if type(gnm)~="function" then gnm = (function() local ok,v=pcall(function() return getnamecallmethod end); if ok then return v end end)() end
+
+    if type(hmm)=="function" and type(gnm)=="function" then
+        local ok,err = pcall(function()
+            local oldNamecall
+            oldNamecall = hmm(game, "__namecall", function(self, ...)
+                local method = gnm()
+                if not isScriptCaller() and self == Workspace and method == "Raycast" and shouldRedirect() then
+                    local args = {...}
+                    local head = state.silentLockedHead
+                    if head and head.Parent and args[1] and args[2] then
+                        local delta = head.Position - args[1]
+                        if delta.Magnitude > 0.5 and args[2]:Dot(delta) > 0 then
+                            args[2] = delta.Unit * args[2].Magnitude
+                            state.hookRedirects += 1
+                            return oldNamecall(self, table.unpack(args))
+                        end
+                    end
+                end
+                return oldNamecall(self, ...)
+            end)
+            restoreHook = function()
+                if type(rf)=="function" then pcall(rf, oldNamecall)
+                else pcall(function() getrawmetatable(game).__namecall = oldNamecall end) end
+            end
+        end)
+        if ok then
+            state.hookInstalled = true
+            state.hookMode = "metamethod"
+            return
+        end
+        warn("[silent] hookmetamethod 安装失败: "..tostring(err))
+    end
+
+    state.hookMode = "none"
+    warn("[silent] 当前执行器不支持 hookfunction 或 hookmetamethod，静默自瞄不可用")
+end
+
+local function removeHook()
+    if not state.hookInstalled then return end
+    if restoreHook then pcall(restoreHook) end
+    restoreHook = nil
+    state.hookInstalled = false
+    state.hookMode = "none"
+end
+
+if CONFIG.Aimbot then
+    task.spawn(tryInstallHook)
+end
 
 -- ============================================================
 -- 面板
@@ -608,13 +654,17 @@ local function buildPanel()
 
     section("基础",C_ACCENT)
     for _,e in ipairs(TOGGLE_ROWS) do
-        row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function() CONFIG[e.Key]=not CONFIG[e.Key]; if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end end; saveSettings() end)
+        local hi = (e.Key=="EnemyOnly")
+        row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function() CONFIG[e.Key]=not CONFIG[e.Key]; if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end end; saveSettings() end,hi)
     end
-    section("自瞄  (点击右下角按钮)",C_AIM)
+    section("静默自瞄  (点击右下角按钮)",C_AIM)
     for _,e in ipairs(AIMBOT_TOGGLE_ROWS) do
         row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function()
             CONFIG[e.Key]=not CONFIG[e.Key]
             if e.Key=="ShowAimButton" and aimTouchBtn then aimTouchBtn.Visible=CONFIG.ShowAimButton end
+            if e.Key=="Aimbot" then
+                if CONFIG.Aimbot then task.spawn(tryInstallHook) else removeHook() end
+            end
             saveSettings()
         end,true)
     end
@@ -623,16 +673,6 @@ local function buildPanel()
             local v=CONFIG[e.Key]+e.Step; if v>e.Max+0.0001 then v=e.Min end
             v=math.floor(v*100+0.5)/100; CONFIG[e.Key]=v; saveSettings()
         end,true)
-    end
-    section("特殊功能",C_MUTED)
-    for _,e in ipairs(SPECIAL_TOGGLE_ROWS) do
-        row(e.Label,function() return if CONFIG[e.Key]==true then "开" else "关" end,function() return CONFIG[e.Key]==true end,function()
-            CONFIG[e.Key]=not CONFIG[e.Key]
-            if e.Key=="NoSpread" then
-                if CONFIG.NoSpread then startNoSpread() else stopNoSpread() end
-            end
-            saveSettings()
-        end)
     end
     section("范围",C_ACCENT)
     for _,e in ipairs(RANGE_ROWS) do
@@ -644,15 +684,15 @@ local function buildPanel()
     section("颜色图例",C_MUTED)
     local legendH=3*20+4
     local lf=make("Frame",{LayoutOrder=no(),Size=UDim2.new(1,0,0,legendH),BackgroundTransparency=1,ZIndex=51},scroll)
-    local legends={{Label="T 阵营",Color=TEAM_COLORS.T},{Label="CT 阵营",Color=TEAM_COLORS.CT},{Label="队友",Color=CONFIG.TeamColor},{Label="残影",Color=CONFIG.GhostColor},{Label="识别失败",Color=CONFIG.UnknownColor}}
+    local legends={{Label="T 阵营",Color=TEAM_COLORS.T},{Label="CT 阵营",Color=TEAM_COLORS.CT},{Label="队友(不画)",Color=CONFIG.TeamColor},{Label="残影",Color=CONFIG.GhostColor},{Label="未知(不画)",Color=CONFIG.UnknownColor}}
     for idx,e in ipairs(legends) do
         local col=(idx-1)%2; local r=math.floor((idx-1)/2)
         local x=col*130; local ly=2+r*20
         make("Frame",{Position=UDim2.fromOffset(x,ly+5),Size=UDim2.fromOffset(10,10),BackgroundColor3=e.Color,BorderSizePixel=0,ZIndex=51},lf)
         make("TextLabel",{Position=UDim2.fromOffset(x+16,ly),Size=UDim2.fromOffset(110,20),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=C_TEXT,TextXAlignment=Enum.TextXAlignment.Left,Text=e.Label,ZIndex=51},lf)
     end
-    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,100),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="【v14 说明】\n瞄按钮：点一下=开，再点=关（变红）\n锁定目标 ESP 框会加橙色粗框\n无扩散：清零 spread/scatter/bloom\n  服务器验证弹道的游戏无效",ZIndex=51},scroll)
-    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="RShift 开关 · RCtrl 面板 · 瞄按钮点击切换",ZIndex=51},scroll)
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,120),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Text="【v17 敌人透视】\n默认只透「能造成伤害」的敌人：\n  队友/观战/未知 → 不画\n  敌对方 → 画（墙后也画）\n身份未知时默认不画（保守）。\n可视情况开「身份未知也透」。\n「再叠加视线检测」默认关。",ZIndex=51},scroll)
+    make("TextLabel",{LayoutOrder=no(),Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Font=Enum.Font.Code,TextSize=10,TextColor3=C_MUTED,TextXAlignment=Enum.TextXAlignment.Left,Text="RShift 开关 · RCtrl 面板 · 点击瞄按钮",ZIndex=51},scroll)
 
     task.delay(1,function()
         if not scroll or not scroll.Parent then return end
@@ -709,7 +749,10 @@ local function buildPanel()
     return frame
 end
 
-type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean}
+-- ============================================================
+-- 目标收集（v17：按可造成伤害过滤）
+-- ============================================================
+type Target = {character: Model, player: Player?, team: any, root: BasePart, head: BasePart, distance: number, isTeammate: boolean, cls: string}
 
 local function collectTargets(camera)
     local origin=camera.CFrame.Position
@@ -728,17 +771,41 @@ local function collectTargets(camera)
             lastSeen[p]={position=root.Position,time=os.clock(),team=team}
         end
         if dist>50000 then state.parked+=1; continue end
-        local isT=isSameTeam(p,localTeam)
-        if CONFIG.TeamCheck and isT then state.skippedTeam+=1; continue end
+
+        local cls = classifyTarget(p, ch, localTeam)
+
+        -- v17 核心过滤：只透能造成伤害的目标
+        if CONFIG.EnemyOnly then
+            if cls == "teammate" then state.skippedTeam+=1; continue end
+            if cls == "spectator" then state.skippedSpectator+=1; continue end
+            if cls == "unknown" then
+                if not CONFIG.ShowUnknown then state.skippedUnknown+=1; continue end
+            end
+            -- cls == "enemy" 继续
+        end
+
         if dist>CONFIG.MaxDistance then state.outOfRange+=1; continue end
+
+        -- 可选：视线检测
+        if CONFIG.RequireLineOfSight and not hasLineOfSight(ch, camera) then
+            state.offscreen+=1
+            continue
+        end
+
         if p then seenPlayers[p]=true end
-        if p==nil then state.unknownPlayer+=1 end
-        table.insert(candidates,{character=ch,player=p,team=team,root=root,head=head,distance=dist,isTeammate=isT})
+        table.insert(candidates,{
+            character=ch,player=p,team=team,
+            root=root,head=head,distance=dist,
+            isTeammate=(cls=="teammate"),cls=cls
+        })
     end
     table.sort(candidates,function(a,b) return a.distance<b.distance end)
     return candidates
 end
 
+-- ============================================================
+-- ESP 绘制
+-- ============================================================
 local function drawTarget(slot,camera,target)
     local hp=camera:WorldToViewportPoint(target.head.Position+Vector3.new(0,0.4,0))
     local fp=camera:WorldToViewportPoint(target.root.Position-Vector3.new(0,2.6,0))
@@ -747,10 +814,9 @@ local function drawTarget(slot,camera,target)
     if h<=6 then state.offscreen+=1; return false end
     local w=h*0.44; local cx=(hp.X+fp.X)*0.5
     local color=colorFor(target.player,target.character,target.team,target.isTeammate)
-    local isLocked = (target.head == state.lockedHead)
+    local isLocked = (target.head == state.silentLockedHead)
     if CONFIG.ShowBoxes then
         if isLocked then
-            -- 锁定目标：外扩 3px 高亮框
             slot:drawLockBox(cx-w*0.5-3, topY-3, w+6, h+6, C_AIM, 2)
         end
         slot:drawBox(cx-w*0.5,topY,w,h,color,CONFIG.BoxThickness)
@@ -785,8 +851,8 @@ local function update()
     local camera=Workspace.CurrentCamera
     if not camera then return end
     state.characters=#getCharacters()
-    state.skippedSelf=0; state.skippedTeam=0; state.outOfRange=0
-    state.offscreen=0; state.parked=0; state.ghosts=0; state.targets=0; state.unknownPlayer=0
+    state.skippedSelf=0; state.skippedTeam=0; state.skippedSpectator=0; state.skippedUnknown=0
+    state.outOfRange=0; state.offscreen=0; state.parked=0; state.ghosts=0; state.targets=0
     if not CONFIG.Enabled then for _,s in ipairs(slots) do s:hide() end return end
     local used=0; local drawn={}
     for _,t in ipairs(collectTargets(camera)) do
@@ -807,7 +873,13 @@ local function update()
             if used>=#slots then break end
             local age=now-rec.time
             local hidden=not drawn[p]
-            local allowed=not CONFIG.TeamCheck or rec.team==nil or rec.team~=localTeam or rec.team=="Spectator"
+            -- 残影也只画敌人
+            local allowed
+            if CONFIG.EnemyOnly then
+                allowed = (rec.team ~= nil and localTeam ~= nil and rec.team ~= localTeam and rec.team ~= "Spectator")
+            else
+                allowed = true
+            end
             if hidden and age>0.15 and allowed and (rec.position-origin).Magnitude<=CONFIG.MaxDistance then
                 used+=1
                 local s=slots[used]; s:hide()
@@ -819,21 +891,9 @@ local function update()
 end
 
 -- ============================================================
--- 自瞄 v14：开关触摸 + 相机接管
+-- 静默自瞄 tick（只锁敌人）
 -- ============================================================
-local originalCameraType = nil
-local targetHoldTime = 0
-local lastTargetHead = nil
-local TARGET_HOLD_THRESHOLD = 0.05
-
-local function isAimbotActive(): (boolean, string)
-    if not CONFIG.Aimbot then return false, "关" end
-    if aimToggleActive then return true, "开关" end
-    if UserInputService:IsKeyDown(CONFIG.AimbotKey) then return true, "Q键" end
-    return false, "无"
-end
-
-local function getAimbotTarget()
+local function getSilentAimTarget()
     local camera=Workspace.CurrentCamera
     if not camera then return nil end
     local vp=camera.ViewportSize
@@ -849,11 +909,13 @@ local function getAimbotTarget()
         if ch==localChar then continue end
         local p=resolvePlayer(ch)
         if p==LocalPlayer then continue end
-        local team=readTeam(p,ch)
-        local sameT=false
-        if p and p.Team and LocalPlayer.Team then sameT=(p.Team==LocalPlayer.Team)
-        elseif team~=nil and localTeam~=nil then sameT=(team==localTeam and team~="Spectator") end
-        if sameT then state.aimSkippedTeam+=1; continue end
+
+        -- 只锁敌人
+        local cls = classifyTarget(p, ch, localTeam)
+        if cls ~= "enemy" then
+            if cls=="teammate" then state.aimSkippedTeam+=1 end
+            continue
+        end
 
         local head=ch:FindFirstChild("Head")
         if not (head and head:IsA("BasePart")) then continue end
@@ -872,48 +934,9 @@ local function getAimbotTarget()
     return bestHead
 end
 
-local function getStableTarget(dt)
-    local head = getAimbotTarget()
-    if head ~= nil and head == lastTargetHead then
-        targetHoldTime = targetHoldTime + dt
-    else
-        lastTargetHead = head
-        targetHoldTime = 0
-    end
-    if head ~= nil and targetHoldTime >= TARGET_HOLD_THRESHOLD then
-        return head
-    end
-    return nil
-end
+local silentTickName = randomName() .. "_silent"
 
-local function releaseCamera()
-    local camera = Workspace.CurrentCamera
-    if not camera then return end
-    if state.cameraLocked and originalCameraType ~= nil then
-        pcall(function() camera.CameraType = originalCameraType end)
-    end
-    state.cameraLocked = false
-    originalCameraType = nil
-end
-
-local function humanizedAim(currentCFrame, targetPos, smooth, dt)
-    local desired = CFrame.lookAt(currentCFrame.Position, targetPos)
-    local dot = math.clamp(currentCFrame.LookVector:Dot(desired.LookVector), -1, 1)
-    local angleDeg = math.deg(math.acos(dot))
-    if angleDeg < 0.1 then return currentCFrame end
-    local maxDegPerSec = 1800 * (1 - smooth)
-    local maxStepDeg = maxDegPerSec * dt
-    local decelFactor = math.min(1, angleDeg / 15)
-    local stepDeg = maxStepDeg * decelFactor
-    stepDeg = stepDeg + (math.random() - 0.5) * 0.1
-    stepDeg = math.clamp(stepDeg, 0.01, angleDeg)
-    local t = stepDeg / math.max(angleDeg, 0.001)
-    return currentCFrame:Lerp(desired, t)
-end
-
-local aimbotRenderName = randomName() .. "_aim"
-
-RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value + 200, function(dt)
+RunService:BindToRenderStep(silentTickName, Enum.RenderPriority.Camera.Value + 100, function(dt)
     if not state.running then return end
     local camera = Workspace.CurrentCamera
     if not camera then return end
@@ -937,39 +960,26 @@ RunService:BindToRenderStep(aimbotRenderName, Enum.RenderPriority.Camera.Value +
         end
     end
 
-    local active, source = isAimbotActive()
-    state.aimSource = source
-    if not active then
-        state.aimTarget = 0
-        state.lockedHead = nil
-        targetHoldTime = 0
-        lastTargetHead = nil
-        releaseCamera()
-        return
+    if CONFIG.Aimbot then
+        local active = aimToggleActive or UserInputService:IsKeyDown(CONFIG.AimbotKey)
+        if active and state.hookInstalled then
+            state.silentLockedHead = getSilentAimTarget()
+            state.silentAimActive = state.silentLockedHead ~= nil
+            state.aimSource = if aimToggleActive then "按钮" else "Q键"
+        else
+            state.silentLockedHead = nil
+            state.silentAimActive = false
+            state.aimSource = if not state.hookInstalled then "hook失效" else "待激活"
+        end
+    else
+        state.silentLockedHead = nil
+        state.silentAimActive = false
+        state.aimSource = "关"
     end
-
-    local head = getStableTarget(dt)
-    if not head then
-        state.aimTarget = 0
-        state.lockedHead = nil
-        releaseCamera()
-        return
-    end
-    state.aimTarget = 1
-    state.lockedHead = head
-
-    if not state.cameraLocked then
-        if originalCameraType == nil then originalCameraType = camera.CameraType end
-        pcall(function() camera.CameraType = Enum.CameraType.Scriptable end)
-        state.cameraLocked = true
-    end
-
-    local newCFrame = humanizedAim(camera.CFrame, head.Position, CONFIG.AimbotSmooth, dt)
-    pcall(function() camera.CFrame = newCFrame end)
 end)
 
 -- ============================================================
--- 自检 / 渲染循环 / 热键
+-- 自检 / 渲染 / 热键 / 状态
 -- ============================================================
 local function showSelfTest()
     if not CONFIG.SelfTest then return end
@@ -1006,38 +1016,33 @@ local hotkeyConnection=UserInputService.InputBegan:Connect(function(input,proces
     end
 end)
 
--- ============================================================
--- 状态循环
--- ============================================================
 task.spawn(function()
     while state.running do
         local parts={}
         table.insert(parts,string.format("绘制 %d",state.targets))
+        if state.skippedTeam>0 then table.insert(parts,string.format("队友%d",state.skippedTeam)) end
+        if state.skippedSpectator>0 then table.insert(parts,string.format("观战%d",state.skippedSpectator)) end
+        if state.skippedUnknown>0 then table.insert(parts,string.format("未知%d",state.skippedUnknown)) end
         if state.ghosts>0 then table.insert(parts,string.format("残影 %d",state.ghosts)) end
-        if state.parked>0 then table.insert(parts,string.format("隐藏 %d",state.parked)) end
-        if state.unknownPlayer>0 then table.insert(parts,string.format("未知 %d",state.unknownPlayer)) end
-        if state.aimTarget>0 then
-            table.insert(parts,string.format("★ 锁定[%s]",state.aimSource))
-        elseif CONFIG.Aimbot and aimToggleActive then
-            table.insert(parts,string.format("[%s]目%d 队%d 死%d 屏%d",state.aimSource,state.aimTotal,state.aimSkippedTeam,state.aimSkippedDead,state.aimSkippedOffscreen))
+        if state.parked>0 then table.insert(parts,string.format("隐藏%d",state.parked)) end
+        if CONFIG.Aimbot then
+            if state.silentAimActive then
+                table.insert(parts,string.format("★ 静默锁定[%s]",state.aimSource))
+            elseif state.hookInstalled then
+                table.insert(parts,string.format("[%s]目%d",state.aimSource,state.aimTotal))
+            else
+                table.insert(parts,string.format("hook=%s",state.hookMode))
+            end
         end
-        if spreadState.enabled then
-            table.insert(parts,string.format("无扩散 %d/%d",spreadState.cleared,spreadState.found))
-        end
-        if state.errors>0 then table.insert(parts,string.format("错误 %d",state.errors)) end
+        if state.errors>0 then table.insert(parts,string.format("错误%d",state.errors)) end
         local text=table.concat(parts,"  ·  ")
         if statusLabel then
             statusLabel.Text=text
-            statusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.aimTarget>0 then C_AIM else C_MUTED
+            statusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.silentAimActive then C_AIM else C_MUTED
         end
         if miniStatusLabel then
             miniStatusLabel.Text=text
-            miniStatusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.aimTarget>0 then C_AIM else C_MUTED
-        end
-        if CONFIG.Debug then
-            print(string.format("[ESP] 源=%s 绘制=%d 锁定=%d 无扩散=%s(%d/%d) err=%d",
-                state.aimSource,state.targets,state.aimTarget,
-                tostring(spreadState.enabled),spreadState.cleared,spreadState.found,state.errors))
+            miniStatusLabel.TextColor3=if state.errors>0 then C_ACCENT elseif state.silentAimActive then C_AIM else C_MUTED
         end
         task.wait(1)
     end
@@ -1052,41 +1057,37 @@ function api.Toggle() api.SetEnabled(not CONFIG.Enabled) end
 function api.SetConfig(k,v)
     if CONFIG[k]~=nil then
         CONFIG[k]=v; saveSettings()
-        if k=="NoSpread" then
-            if v then startNoSpread() else stopNoSpread() end
+        if k=="Aimbot" then
+            if v then task.spawn(tryInstallHook) else removeHook() end
         end
     end
 end
 function api.GetConfig() return CONFIG end
 function api.GetStatus()
     return {
-        backend=backendName, aimEngine=aimEngine,
+        backend=backendName,
         characters=state.characters, targets=state.targets,
         ghosts=state.ghosts, parked=state.parked,
-        aimTarget=state.aimTarget, aimSource=state.aimSource,
-        aimToggleActive=aimToggleActive,
-        aimTotal=state.aimTotal, aimSkippedTeam=state.aimSkippedTeam,
-        aimSkippedDead=state.aimSkippedDead, aimSkippedOffscreen=state.aimSkippedOffscreen,
-        cameraLocked=state.cameraLocked,
-        cameraType=tostring((Workspace.CurrentCamera and Workspace.CurrentCamera.CameraType) or "nil"),
-        noSpreadEnabled=spreadState.enabled,
-        noSpreadFound=spreadState.found,
-        noSpreadCleared=spreadState.cleared,
+        skippedTeam=state.skippedTeam, skippedSpectator=state.skippedSpectator,
+        skippedUnknown=state.skippedUnknown, skippedSelf=state.skippedSelf,
+        enemyOnly=CONFIG.EnemyOnly, showUnknown=CONFIG.ShowUnknown,
+        requireLineOfSight=CONFIG.RequireLineOfSight,
+        silentAimActive=state.silentAimActive, hookInstalled=state.hookInstalled,
+        hookMode=state.hookMode, hookRedirects=state.hookRedirects,
         errors=state.errors, lastError=state.lastError,
     }
 end
 function api.Destroy()
     state.running=false; Environment.KontraESP=nil
     pcall(function() RunService:UnbindFromRenderStep(renderName) end)
-    pcall(function() RunService:UnbindFromRenderStep(aimbotRenderName) end)
+    pcall(function() RunService:UnbindFromRenderStep(silentTickName) end)
     pcall(function() hotkeyConnection:Disconnect() end)
     for _,c in ipairs(panelConnections) do pcall(function() c:Disconnect() end) end
     panelConnections={}
     for _,s in ipairs(slots) do pcall(function() s:hide() end) end
     pcall(destroyBackend)
     if fovDrawingCircle then pcall(function() fovDrawingCircle:Remove() end) end
-    stopNoSpread()
-    releaseCamera()
+    removeHook()
     if uiRoot then pcall(function() uiRoot:Destroy() end); uiRoot=nil end
     if fovRoot then pcall(function() fovRoot:Destroy() end); fovRoot=nil end
     if aimButtonRoot then pcall(function() aimButtonRoot:Destroy() end); aimButtonRoot=nil end
@@ -1098,8 +1099,6 @@ buildPanel()
 ensureAimButton()
 showSelfTest()
 
-if CONFIG.NoSpread then startNoSpread() end
-
-print(string.format("[ESP] 就绪 引擎=%s · 后端=%s · %d 槽位",aimEngine,backendName,CONFIG.Pool))
-print("[ESP] 瞄准按钮：点击开启/关闭；锁定目标 ESP 框会加橙色高亮")
-print("[ESP] 无扩散：面板开关（当前 "..(CONFIG.NoSpread and "开" or "关").."）")
+print(string.format("[ESP] 就绪 后端=%s · %d 槽位",backendName,CONFIG.Pool))
+print("[ESP] v17：只透敌人（能造成伤害的目标）；队友/观战/未知不画")
+print("[ESP] 敌人无视墙，即使墙后也透。")
