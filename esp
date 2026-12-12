@@ -1,693 +1,518 @@
-
---[[
-    Native Roblox Mobile ESP + Aim Assist
-    放置：StarterPlayer > StarterPlayerScripts > LocalScript
-
-    适用于自己开发的 Roblox 游戏。
-    角色目录：Workspace.Characters
-    队伍属性：Team
-]]
+--================================================
+-- Mobile Low Load ESP
+-- For your own Roblox game
+-- Delta / Standard Roblox APIs
+--================================================
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
 
-local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
 
---==================================================
--- 配置
---==================================================
+local Characters = workspace:WaitForChild("Characters", 10)
+if not Characters then
+    warn("ESP: Workspace.Characters not found")
+    return
+end
 
-local CONFIG = {
-    ESPEnabled = true,
-    AimEnabled = false,
+--================ CONFIG =================
 
+local CFG = {
+    Enabled = true,
     TeamCheck = true,
 
-    ShowBoxes = true,
-    ShowNames = true,
-    ShowDistance = true,
-    ShowHealth = true,
-    ShowLastSeen = true,
+    Boxes = true,
+    Names = true,
+    Distances = true,
+    Health = true,
+    LastSeen = true,
 
-    MaxDistance = 2000,
-    LastSeenDuration = 6,
+    MaxDistance = 800,
+    LastSeenDuration = 5,
 
-    AimRadius = 180,
-    AimSmoothness = 8,
-
-    CheckWall = true,
+    ScanRate = 0.35,
+    DrawRate = 0.12,
 }
 
-local COLORS = {
-    T = Color3.fromRGB(255, 176, 74),
-    CT = Color3.fromRGB(96, 165, 250),
-    Spectator = Color3.fromRGB(150, 150, 160),
-    Team = Color3.fromRGB(110, 220, 140),
-    Ghost = Color3.fromRGB(152, 152, 168),
-}
+--================ CLEAN OLD GUI =================
 
-local currentTarget = nil
+local old = PG:FindFirstChild("MobileLowLoadESP")
+if old then
+    old:Destroy()
+end
+
+--================ STATE =================
+
+local running = true
+local characters = {}
 local lastSeen = {}
-local espObjects = {}
+local objects = {}
 
---==================================================
--- GUI
---==================================================
+--================ GUI =================
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "NativeESPAndAim"
+gui.Name = "MobileLowLoadESP"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
-gui.Parent = PlayerGui
+gui.DisplayOrder = 100
+gui.Parent = PG
 
-local function createButton(name, text, position, color)
-    local button = Instance.new("TextButton")
-    button.Name = name
-    button.Size = UDim2.fromOffset(130, 45)
-    button.Position = position
-    button.BackgroundColor3 = color
-    button.TextColor3 = Color3.new(1, 1, 1)
-    button.TextSize = 15
-    button.Font = Enum.Font.GothamBold
-    button.Text = text
-    button.Parent = gui
+local button = Instance.new("TextButton")
+button.Size = UDim2.fromOffset(110, 42)
+button.Position = UDim2.new(1, -125, 0, 100)
+button.BackgroundColor3 = Color3.fromRGB(30, 150, 80)
+button.TextColor3 = Color3.new(1, 1, 1)
+button.TextSize = 15
+button.Font = Enum.Font.GothamBold
+button.Text = "ESP: ON"
+button.Parent = gui
 
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 10)
-    corner.Parent = button
+Instance.new("UICorner", button).CornerRadius =
+    UDim.new(0, 9)
 
-    return button
+local function refreshButton()
+    button.Text = CFG.Enabled and "ESP: ON" or "ESP: OFF"
+
+    button.BackgroundColor3 = CFG.Enabled
+        and Color3.fromRGB(30, 150, 80)
+        or Color3.fromRGB(150, 55, 55)
 end
 
-local espButton = createButton(
-    "ESPToggle",
-    "ESP：开启",
-    UDim2.new(1, -145, 0.55, 0),
-    Color3.fromRGB(35, 150, 85)
-)
+button.Activated:Connect(function()
+    CFG.Enabled = not CFG.Enabled
+    refreshButton()
+end)
 
-local aimButton = createButton(
-    "AimToggle",
-    "瞄准：关闭",
-    UDim2.new(1, -145, 0.55, 52),
-    Color3.fromRGB(180, 45, 45)
-)
+--================ HELPERS =================
 
--- 瞄准范围圈
-local aimCircle = Instance.new("Frame")
-aimCircle.Name = "AimRadius"
-aimCircle.AnchorPoint = Vector2.new(0.5, 0.5)
-aimCircle.Size = UDim2.fromOffset(
-    CONFIG.AimRadius * 2,
-    CONFIG.AimRadius * 2
-)
-aimCircle.BackgroundTransparency = 1
-aimCircle.Visible = false
-aimCircle.Parent = gui
-
-local circleCorner = Instance.new("UICorner")
-circleCorner.CornerRadius = UDim.new(1, 0)
-circleCorner.Parent = aimCircle
-
-local circleStroke = Instance.new("UIStroke")
-circleStroke.Color = Color3.fromRGB(80, 220, 130)
-circleStroke.Thickness = 1.5
-circleStroke.Transparency = 0.2
-circleStroke.Parent = aimCircle
-
---==================================================
--- 角色读取
---==================================================
-
-local function getCharacters()
-    local folder = Workspace:FindFirstChild("Characters")
-    local result = {}
-
-    if folder then
-        for _, model in ipairs(folder:GetChildren()) do
-            if model:IsA("Model")
-                and model:FindFirstChild("HumanoidRootPart") then
-
-                table.insert(result, model)
-            end
-        end
-    else
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player.Character then
-                table.insert(result, player.Character)
-            end
-        end
-    end
-
-    return result
+local function getRoot(model)
+    return model:FindFirstChild("HumanoidRootPart")
 end
 
-local function resolvePlayer(character)
-    local tag = character:FindFirstChild("NameTag")
-    local label = tag and tag:FindFirstChild("PlayerName", true)
-
-    if label and label:IsA("TextLabel") then
-        return Players:FindFirstChild(label.Text)
-    end
-
-    return Players:FindFirstChild(character.Name)
+local function getTeam(player, model)
+    return player:GetAttribute("Team")
+        or model:GetAttribute("Team")
 end
 
-local function getTeam(character, player)
-    if player then
-        local value = player:GetAttribute("Team")
-        if value ~= nil then
-            return value
-        end
-    end
-
-    return character:GetAttribute("Team")
-end
-
-local function getMyTeam()
-    return LocalPlayer:GetAttribute("Team")
-end
-
-local function isTeammate(team)
-    local myTeam = getMyTeam()
-
-    return team ~= nil
-        and myTeam ~= nil
-        and team == myTeam
-        and team ~= "Spectator"
-end
-
-local function isEnemy(team)
-    if team == nil or team == "Spectator" then
+local function isEnemy(player, model)
+    if player == LP then
         return false
     end
 
-    local myTeam = getMyTeam()
+    if not CFG.TeamCheck then
+        return true
+    end
 
-    if myTeam == nil or myTeam == "Spectator" then
+    local myTeam = LP:GetAttribute("Team")
+    local theirTeam = getTeam(player, model)
+
+    if theirTeam == "Spectator" then
         return false
     end
 
-    return team ~= myTeam
-end
-
-local function getColor(team, teammate)
-    if teammate then
-        return COLORS.Team
+    if myTeam == nil or theirTeam == nil then
+        return false
     end
 
-    return COLORS[team] or Color3.fromRGB(255, 59, 127)
+    return myTeam ~= theirTeam
 end
 
---==================================================
--- ESP 对象
---==================================================
+local function teamColor(team)
+    if team == "T" then
+        return Color3.fromRGB(255, 80, 80)
+    elseif team == "CT" then
+        return Color3.fromRGB(80, 160, 255)
+    end
 
-local function createESP(character)
+    return Color3.fromRGB(255, 220, 80)
+end
+
+local function getModelPlayerName(model)
+    local tag = model:FindFirstChild("NameTag", true)
+
+    if tag then
+        local label = tag:FindFirstChild("PlayerName")
+
+        if label then
+            if label:IsA("StringValue") then
+                return label.Value
+            elseif label:IsA("TextLabel")
+                or label:IsA("TextBox") then
+                return label.Text
+            end
+        end
+    end
+
+    return model.Name
+end
+
+local function buildPlayerMap()
+    local map = {}
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        map[player.Name] = player
+        map[player.DisplayName] = player
+    end
+
+    return map
+end
+
+local function getPlayer(model, map)
+    local name = getModelPlayerName(model)
+    return map[name]
+end
+
+--================ CREATE UI =================
+
+local function makeLabel(parent, name, size, position)
+    local label = Instance.new("TextLabel")
+    label.Name = name
+    label.Size = size
+    label.Position = position
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.TextStrokeTransparency = 0.2
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 13
+    label.Visible = false
+    label.Parent = parent
+
+    return label
+end
+
+local function createESP(player)
+    if objects[player] then
+        return objects[player]
+    end
+
+    local frame = Instance.new("Frame")
+    frame.Name = "ESP_" .. player.Name
+    frame.BackgroundTransparency = 1
+    frame.Size = UDim2.fromOffset(100, 100)
+    frame.Visible = false
+    frame.Parent = gui
+
     local box = Instance.new("Frame")
-    box.Name = "ESPBox"
+    box.Size = UDim2.fromScale(1, 1)
     box.BackgroundTransparency = 1
-    box.BorderSizePixel = 0
-    box.Visible = false
-    box.Parent = gui
+    box.Parent = frame
 
     local stroke = Instance.new("UIStroke")
     stroke.Thickness = 1.5
     stroke.Parent = box
 
-    local name = Instance.new("TextLabel")
-    name.BackgroundTransparency = 1
-    name.Size = UDim2.new(1, 60, 0, 18)
-    name.Position = UDim2.new(0.5, -30, 0, -22)
-    name.Font = Enum.Font.GothamBold
-    name.TextSize = 12
-    name.TextStrokeTransparency = 0.25
-    name.Text = ""
-    name.Parent = box
+    local name = makeLabel(
+        frame,
+        "Name",
+        UDim2.new(1, 80, 0, 18),
+        UDim2.new(0.5, -40, 0, -21)
+    )
 
-    local distance = Instance.new("TextLabel")
-    distance.BackgroundTransparency = 1
-    distance.Size = UDim2.new(1, 60, 0, 16)
-    distance.Position = UDim2.new(0.5, -30, 1, 2)
-    distance.Font = Enum.Font.Gotham
-    distance.TextSize = 11
-    distance.TextColor3 = Color3.new(1, 1, 1)
-    distance.TextStrokeTransparency = 0.25
-    distance.Parent = box
+    local distance = makeLabel(
+        frame,
+        "Distance",
+        UDim2.new(1, 80, 0, 18),
+        UDim2.new(0.5, -40, 1, 2)
+    )
 
-    local healthBack = Instance.new("Frame")
-    healthBack.Size = UDim2.fromOffset(4, 100)
-    healthBack.Position = UDim2.new(0, -8, 0, 0)
-    healthBack.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-    healthBack.BorderSizePixel = 0
-    healthBack.Parent = box
+    local healthBG = Instance.new("Frame")
+    healthBG.Size = UDim2.new(0, 4, 1, 0)
+    healthBG.Position = UDim2.new(0, -7, 0, 0)
+    healthBG.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+    healthBG.BorderSizePixel = 0
+    healthBG.Parent = frame
 
-    local healthFill = Instance.new("Frame")
-    healthFill.AnchorPoint = Vector2.new(0, 1)
-    healthFill.Position = UDim2.fromScale(0, 1)
-    healthFill.Size = UDim2.fromScale(1, 1)
-    healthFill.BackgroundColor3 = Color3.fromRGB(70, 220, 110)
-    healthFill.BorderSizePixel = 0
-    healthFill.Parent = healthBack
+    local health = Instance.new("Frame")
+    health.AnchorPoint = Vector2.new(0, 1)
+    health.Position = UDim2.new(0, 0, 1, 0)
+    health.Size = UDim2.fromScale(1, 1)
+    health.BackgroundColor3 = Color3.fromRGB(50, 220, 80)
+    health.BorderSizePixel = 0
+    health.Parent = healthBG
 
-    espObjects[character] = {
+    local lastLabel = makeLabel(
+        frame,
+        "LastSeen",
+        UDim2.fromOffset(120, 20),
+        UDim2.new(0.5, -60, 0, -20)
+    )
+
+    local obj = {
+        Frame = frame,
         Box = box,
         Stroke = stroke,
         Name = name,
         Distance = distance,
-        HealthBack = healthBack,
-        HealthFill = healthFill,
+        HealthBG = healthBG,
+        Health = health,
+        LastSeen = lastLabel,
     }
+
+    objects[player] = obj
+    return obj
 end
 
-local function hideESP(character)
-    local obj = espObjects[character]
-    if obj then
-        obj.Box.Visible = false
-    end
-end
-
-local function removeESP(character)
-    local obj = espObjects[character]
+local function hideESP(player)
+    local obj = objects[player]
 
     if obj then
-        obj.Box:Destroy()
-        espObjects[character] = nil
+        obj.Frame.Visible = false
     end
 end
 
-local function drawESP(camera, character)
-    if not espObjects[character] then
-        createESP(character)
+local function removePlayer(player)
+    local obj = objects[player]
+
+    if obj then
+        obj.Frame:Destroy()
     end
 
-    local obj = espObjects[character]
+    objects[player] = nil
+    characters[player] = nil
+    lastSeen[player] = nil
+end
 
-    local root = character:FindFirstChild("HumanoidRootPart")
-    local head = character:FindFirstChild("Head")
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
+--================ SCAN =================
 
-    if not root or not head or not humanoid then
-        hideESP(character)
+local function scanCharacters()
+    table.clear(characters)
+
+    local playerMap = buildPlayerMap()
+    local localCharacter = LP.Character
+    local localRoot = localCharacter
+        and getRoot(localCharacter)
+
+    if not localRoot then
         return
     end
 
-    local cameraPosition = camera.CFrame.Position
-    local worldDistance = (root.Position - cameraPosition).Magnitude
+    for _, model in ipairs(Characters:GetChildren()) do
+        if model:IsA("Model") then
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+            local root = getRoot(model)
 
-    if worldDistance > CONFIG.MaxDistance or humanoid.Health <= 0 then
-        hideESP(character)
+            if humanoid and root and humanoid.Health > 0 then
+                local player = getPlayer(model, playerMap)
+
+                if player and player ~= LP then
+                    if isEnemy(player, model) then
+                        characters[player] = {
+                            Model = model,
+                            Humanoid = humanoid,
+                            Root = root,
+                            Team = getTeam(player, model),
+                        }
+
+                        lastSeen[player] = {
+                            Position = root.Position,
+                            Time = os.clock(),
+                            Team = getTeam(player, model),
+                        }
+                    end
+                end
+            end
+        end
+    end
+end
+
+--================ DRAW CURRENT =================
+
+local function drawCurrent(player, data, camera, localRoot)
+    local obj = createESP(player)
+
+    local model = data.Model
+    local root = data.Root
+    local humanoid = data.Humanoid
+
+    if not model.Parent or not root.Parent then
+        hideESP(player)
         return
     end
 
-    local player = resolvePlayer(character)
-    local team = getTeam(character, player)
-    local teammate = isTeammate(team)
+    local distance = (root.Position - localRoot.Position).Magnitude
 
-    if CONFIG.TeamCheck and teammate then
-        hideESP(character)
+    if distance > CFG.MaxDistance then
+        hideESP(player)
         return
     end
 
-    local top = camera:WorldToViewportPoint(
-        head.Position + Vector3.new(0, 0.4, 0)
+    local head = model:FindFirstChild("Head")
+
+    local topWorld = head
+        and head.Position + Vector3.new(0, head.Size.Y / 2, 0)
+        or root.Position + Vector3.new(0, 3, 0)
+
+    local bottomWorld = root.Position - Vector3.new(
+        0,
+        humanoid.HipHeight + root.Size.Y / 2,
+        0
     )
 
-    local bottom = camera:WorldToViewportPoint(
-        root.Position - Vector3.new(0, 2.6, 0)
-    )
+    local top, topVisible = camera:WorldToViewportPoint(topWorld)
+    local bottom, bottomVisible = camera:WorldToViewportPoint(bottomWorld)
+    local center = camera:WorldToViewportPoint(root.Position)
 
-    if top.Z <= 0 or bottom.Z <= 0 then
-        hideESP(character)
+    if not topVisible or not bottomVisible or center.Z <= 0 then
+        hideESP(player)
         return
     end
 
-    local height = math.abs(bottom.Y - top.Y)
+    local height = math.max(math.abs(bottom.Y - top.Y), 18)
+    local width = height * 0.55
 
-    if height < 6 then
-        hideESP(character)
-        return
-    end
-
-    local width = height * 0.44
-    local centerX = (top.X + bottom.X) / 2
-    local color = getColor(team, teammate)
-
-    obj.Box.Position = UDim2.fromOffset(
-        centerX - width / 2,
+    obj.Frame.Position = UDim2.fromOffset(
+        center.X - width / 2,
         top.Y
     )
 
-    obj.Box.Size = UDim2.fromOffset(width, height)
-    obj.Box.Visible = true
+    obj.Frame.Size = UDim2.fromOffset(width, height)
+    obj.Frame.Visible = true
 
-    obj.Stroke.Color = color
-    obj.Stroke.Enabled = CONFIG.ShowBoxes
+    obj.Box.Visible = CFG.Boxes
+    obj.Stroke.Color = teamColor(data.Team)
 
-    obj.Name.Visible = CONFIG.ShowNames
-    obj.Name.Text = player and player.Name or character.Name
-    obj.Name.TextColor3 = color
+    obj.Name.Visible = CFG.Names
+    obj.Name.Text = player.DisplayName
 
-    obj.Distance.Visible = CONFIG.ShowDistance
-    obj.Distance.Text = string.format(
-        "%.0f m",
-        worldDistance * 0.28
-    )
+    obj.Distance.Visible = CFG.Distances
+    obj.Distance.Text = math.floor(distance) .. " Studs"
 
-    obj.HealthBack.Visible = CONFIG.ShowHealth
-    obj.HealthBack.Size = UDim2.fromOffset(4, height)
+    obj.HealthBG.Visible = CFG.Health
 
-    local fraction = math.clamp(
+    local percent = math.clamp(
         humanoid.Health / math.max(humanoid.MaxHealth, 1),
         0,
         1
     )
 
-    obj.HealthFill.Size = UDim2.fromScale(1, fraction)
+    obj.Health.Size = UDim2.new(1, 0, percent, 0)
 
-    obj.HealthFill.BackgroundColor3 =
-        Color3.fromRGB(70, 220, 110):Lerp(
-            Color3.fromRGB(235, 70, 70),
-            1 - fraction
-        )
-
-    -- 记录实际看见的角色位置
-    if player then
-        lastSeen[player] = {
-            Position = root.Position,
-            Time = os.clock(),
-            Team = team,
-        }
-    end
-end
-
---==================================================
--- Last Seen
---==================================================
-
-local ghostObjects = {}
-
-local function getGhost(player)
-    if ghostObjects[player] then
-        return ghostObjects[player]
+    if percent > 0.5 then
+        obj.Health.BackgroundColor3 = Color3.fromRGB(50, 220, 80)
+    elseif percent > 0.25 then
+        obj.Health.BackgroundColor3 = Color3.fromRGB(255, 190, 40)
+    else
+        obj.Health.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
     end
 
-    local label = Instance.new("TextLabel")
-    label.Name = "LastSeen"
-    label.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-    label.BackgroundTransparency = 0.25
-    label.Size = UDim2.fromOffset(130, 24)
-    label.Font = Enum.Font.GothamBold
-    label.TextSize = 11
-    label.TextColor3 = COLORS.Ghost
-    label.Visible = false
-    label.Parent = gui
-
-    ghostObjects[player] = label
-    return label
+    obj.LastSeen.Visible = false
 end
 
-local function updateGhosts(camera)
-    local now = os.clock()
+--================ LAST SEEN =================
 
-    for player, record in pairs(lastSeen) do
-        local age = now - record.Time
-        local label = getGhost(player)
+local function drawLastSeen(player, data, camera)
+    local obj = createESP(player)
 
-        if player.Parent == nil or age > CONFIG.LastSeenDuration then
-            lastSeen[player] = nil
-            label:Destroy()
-            ghostObjects[player] = nil
-            continue
+    if not CFG.LastSeen then
+        hideESP(player)
+        return
+    end
+
+    if os.clock() - data.Time > CFG.LastSeenDuration then
+        lastSeen[player] = nil
+        hideESP(player)
+        return
+    end
+
+    local pos, visible = camera:WorldToViewportPoint(data.Position)
+
+    if not visible or pos.Z <= 0 then
+        hideESP(player)
+        return
+    end
+
+    obj.Frame.Position = UDim2.fromOffset(pos.X, pos.Y)
+    obj.Frame.Size = UDim2.fromOffset(1, 1)
+    obj.Frame.Visible = true
+
+    obj.Box.Visible = false
+    obj.Name.Visible = false
+    obj.Distance.Visible = false
+    obj.HealthBG.Visible = false
+
+    obj.LastSeen.Visible = true
+    obj.LastSeen.Text = "LAST SEEN"
+    obj.LastSeen.TextColor3 = Color3.fromRGB(255, 210, 80)
+end
+
+--================ DRAW LOOP =================
+
+local function updateESP()
+    if not CFG.Enabled then
+        for _, obj in pairs(objects) do
+            obj.Frame.Visible = false
         end
+        return
+    end
 
-        local character = player.Character
-        local currentlyVisible = character
-            and character:IsDescendantOf(Workspace)
+    local camera = workspace.CurrentCamera
+    local character = LP.Character
+    local localRoot = character and getRoot(character)
 
-        local teammate = isTeammate(record.Team)
+    if not camera or not localRoot then
+        return
+    end
 
-        if CONFIG.ShowLastSeen
-            and not currentlyVisible
-            and not (CONFIG.TeamCheck and teammate)
-            and (record.Position - camera.CFrame.Position).Magnitude
-                <= CONFIG.MaxDistance then
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LP then
+            local data = characters[player]
 
-            local point = camera:WorldToViewportPoint(record.Position)
-
-            if point.Z > 0 then
-                label.Position = UDim2.fromOffset(
-                    point.X - 65,
-                    point.Y - 12
-                )
-
-                label.Text = string.format(
-                    "%s (%.0fs ago)",
-                    player.Name,
-                    age
-                )
-
-                label.Visible = true
+            if data then
+                drawCurrent(player, data, camera, localRoot)
             else
-                label.Visible = false
+                local seen = lastSeen[player]
+
+                if seen then
+                    local currentTeam = player:GetAttribute("Team")
+
+                    if CFG.TeamCheck
+                        and currentTeam ~= nil
+                        and currentTeam == LP:GetAttribute("Team") then
+
+                        lastSeen[player] = nil
+                        hideESP(player)
+                    else
+                        drawLastSeen(player, seen, camera)
+                    end
+                else
+                    hideESP(player)
+                end
             end
-        else
-            label.Visible = false
         end
     end
 end
 
---==================================================
--- 自瞄目标选择
---==================================================
+--================ PLAYER CLEANUP =================
 
-local function canSeeTarget(character, head, camera)
-    if not CONFIG.CheckWall then
-        return true
-    end
+Players.PlayerRemoving:Connect(removePlayer)
 
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {
-        LocalPlayer.Character,
-        camera,
-    }
+--================ MAIN LOOPS =================
 
-    local direction = head.Position - camera.CFrame.Position
+task.spawn(function()
+    while running do
+        local ok, err = pcall(scanCharacters)
 
-    local result = Workspace:Raycast(
-        camera.CFrame.Position,
-        direction,
-        params
-    )
-
-    return result ~= nil
-        and result.Instance:IsDescendantOf(character)
-end
-
-local function getBestTarget(camera)
-    local center = camera.ViewportSize / 2
-
-    local bestCharacter = nil
-    local bestDistance = CONFIG.AimRadius
-
-    for _, character in ipairs(getCharacters()) do
-        local player = resolvePlayer(character)
-        local team = getTeam(character, player)
-
-        if player == LocalPlayer or not isEnemy(team) then
-            continue
+        if not ok then
+            warn("ESP scan error:", err)
         end
 
-        local humanoid = character:FindFirstChildOfClass("Humanoid")
-        local head = character:FindFirstChild("Head")
-        local root = character:FindFirstChild("HumanoidRootPart")
-
-        if not humanoid or not head or not root then
-            continue
-        end
-
-        if humanoid.Health <= 0 then
-            continue
-        end
-
-        local worldDistance =
-            (root.Position - camera.CFrame.Position).Magnitude
-
-        if worldDistance > CONFIG.MaxDistance then
-            continue
-        end
-
-        local point, onScreen =
-            camera:WorldToViewportPoint(head.Position)
-
-        if not onScreen or point.Z <= 0 then
-            continue
-        end
-
-        local screenDistance = (
-            Vector2.new(point.X, point.Y) - center
-        ).Magnitude
-
-        if screenDistance < bestDistance
-            and canSeeTarget(character, head, camera) then
-
-            bestDistance = screenDistance
-            bestCharacter = character
-        end
+        task.wait(CFG.ScanRate)
     end
-
-    return bestCharacter
-end
-
-local function updateAim(camera, deltaTime)
-    if not CONFIG.AimEnabled then
-        currentTarget = nil
-        return
-    end
-
-    local valid = false
-
-    if currentTarget then
-        local humanoid =
-            currentTarget:FindFirstChildOfClass("Humanoid")
-
-        local head = currentTarget:FindFirstChild("Head")
-        local player = resolvePlayer(currentTarget)
-        local team = getTeam(currentTarget, player)
-
-        if humanoid and head
-            and humanoid.Health > 0
-            and isEnemy(team)
-            and currentTarget:IsDescendantOf(Workspace) then
-            valid = true
-        end
-    end
-
-    if not valid then
-        currentTarget = getBestTarget(camera)
-    end
-
-    if not currentTarget then
-        return
-    end
-
-    local head = currentTarget:FindFirstChild("Head")
-
-    if not head then
-        currentTarget = nil
-        return
-    end
-
-    if not canSeeTarget(currentTarget, head, camera) then
-        currentTarget = nil
-        return
-    end
-
-    local targetCFrame = CFrame.lookAt(
-        camera.CFrame.Position,
-        head.Position
-    )
-
-    local alpha = 1 - math.exp(
-        -CONFIG.AimSmoothness * deltaTime
-    )
-
-    camera.CFrame = camera.CFrame:Lerp(
-        targetCFrame,
-        alpha
-    )
-end
-
---==================================================
--- 手机开关
---==================================================
-
-local function refreshButtons()
-    espButton.Text = CONFIG.ESPEnabled
-        and "ESP：开启"
-        or "ESP：关闭"
-
-    espButton.BackgroundColor3 = CONFIG.ESPEnabled
-        and Color3.fromRGB(35, 150, 85)
-        or Color3.fromRGB(180, 45, 45)
-
-    aimButton.Text = CONFIG.AimEnabled
-        and "瞄准：开启"
-        or "瞄准：关闭"
-
-    aimButton.BackgroundColor3 = CONFIG.AimEnabled
-        and Color3.fromRGB(35, 150, 85)
-        or Color3.fromRGB(180, 45, 45)
-
-    aimCircle.Visible = CONFIG.AimEnabled
-end
-
-espButton.Activated:Connect(function()
-    CONFIG.ESPEnabled = not CONFIG.ESPEnabled
-    refreshButtons()
 end)
 
-aimButton.Activated:Connect(function()
-    CONFIG.AimEnabled = not CONFIG.AimEnabled
-    currentTarget = nil
-    refreshButtons()
+task.spawn(function()
+    while running do
+        local ok, err = pcall(updateESP)
+
+        if not ok then
+            warn("ESP draw error:", err)
+        end
+
+        task.wait(CFG.DrawRate)
+    end
 end)
 
---==================================================
--- 主循环
---==================================================
+refreshButton()
 
-local function updateESP(camera)
-    local characters = getCharacters()
-    local current = {}
-
-    for _, character in ipairs(characters) do
-        current[character] = true
-
-        if CONFIG.ESPEnabled then
-            drawESP(camera, character)
-        else
-            hideESP(character)
-        end
-    end
-
-    for character in pairs(espObjects) do
-        if not current[character] then
-            removeESP(character)
-        end
-    end
-
-    updateGhosts(camera)
-end
-
-RunService:BindToRenderStep(
-    "NativeESPAndAim",
-    Enum.RenderPriority.Camera.Value + 1,
-    function(deltaTime)
-        local camera = Workspace.CurrentCamera
-
-        if not camera then
-            return
-        end
-
-        aimCircle.Position = UDim2.fromOffset(
-            camera.ViewportSize.X / 2,
-            camera.ViewportSize.Y / 2
-        )
-
-        aimCircle.Size = UDim2.fromOffset(
-            CONFIG.AimRadius * 2,
-            CONFIG.AimRadius * 2
-        )
-
-        updateESP(camera)
-        updateAim(camera, deltaTime)
-    end
-)
-
-refreshButtons()
-
-print("[Native ESP + Aim] Loaded")
+print("Mobile Low Load ESP loaded")
